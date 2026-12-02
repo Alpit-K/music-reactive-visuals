@@ -52,6 +52,36 @@ export const CONFIG = {
     // synthetic loop); and the 1.5 s threshold sinks as soon as the kick stops.
     kick: { windowS: 1.5, k: 2, minRiseDb: 3, minLevelDb: -70, peakDropDb: 12, peakFadeDbS: 0.1, refractoryS: 0.12, gridBeats: 8, gridTol: 0.15 },
   },
+  // Hands (design §5, 2026-11-19): the FLX4's MIDI as evidence about the music.
+  // Message map from spike-findings §13 (deck 2's filter number assumed by symmetry, unconfirmed). Every threshold is
+  // a first guess, set before a set was logged with hands — tune from the first one's midi.jsonl.
+  hands: {
+    device: 'DDJ-FLX4',
+    // Deck 2's EQs and filter (CC 24) confirmed from the 2026-11-19 set's log, moved in step with deck 1's in its blends.
+    map: { fader: { cc: 19, ch: [0, 1] }, low: { cc: 15, ch: [0, 1] }, mid: { cc: 11, ch: [0, 1] }, high: { cc: 7, ch: [0, 1] }, filter: { ch: 6, cc: [23, 24] } },
+    upAt: 0.05,            // a fader above this is up
+    bottom: 0.01,          // a fader at or under this is at the bottom
+    blendEaseBeats: 1,     // the share eases over a beat, so a fast fader does not throw the dots
+    settle: 0.01,          // a blend is taken / abandoned once the eased share is within this of 1 / 0
+    // A deck's sound left: fader × its EQ (each band's knob to centre, boosts as centre, bass half of it) × filter
+    // (1 at centre, 0 fully turned). The 2026-11-19 set: both faders stayed full for minutes while the EQs and filter
+    // took the old track out — split by faders the wall sat at an even mush for 2 and 4 minutes.
+    eqWeights: { low: 0.5, mid: 0.25, high: 0.25 },
+    // The new form's share of the dots at an even blend (both decks' sound alike); it rises to 1 as the old deck's sound
+    // goes, and never falls back (user, 2026-11-19), so a long blend strengthens the new track instead of a 50/50 mush.
+    minority: 0.3,
+    // The handover: the old deck's sound left under goneAt for holdBars. A fader must also stay up holdBars to start a
+    // blend, and down holdBars to abandon one — six chops in 3 s changed the scene three times (2026-11-19).
+    goneAt: 0.2, holdBars: 1,
+    cutAt: 0.25,           // low EQ under this (0..1, centre 0.5) is a cut
+    hpfAt: 0.15,           // filter past this toward high-pass (0..1 of the clockwise half) is a cut
+    colourAt: 0.1,         // filter off centre by this much colours the sound (either side)
+    tensionBars: 16,       // a cut builds full tension after this long
+    // A snap: the cut released within snapBeats of being at snapFrom of its deepest — a return over 4 beats is slow.
+    snapBeats: 1, snapFrom: 0.8,
+    pulse: 0.15,           // burst share for a cut of a bar or less; burst.small at 4 bars, all of it at 16
+    blendBand: 0.05,       // in a blend each dot crosses over within this much of the share around its own threshold
+  },
   normaliseS: 30,
   // The kick's ripple through a swarm (2026-11-12): it rose over 0.12 s and took 0.6 s to reach the edge, which read as
   // late — the engine itself hears a kick ~21 ms after it lands (analysis/latency.test.ts). Stronger too: it was too faint.
@@ -68,13 +98,15 @@ export const CONFIG = {
     tensionStartBars: 1, tensionBars: 16, tensionMaxBars: 32, highsS: 1, tensionReleaseS: 0.5, tensionTurnRate: 0.8,
   },
   // How the swarms dance with those (particleScene.ts, 2026-11-12), in shape units — the screen is about ±2.0 × ±1.13.
-  // Travel takes 2 bars across and 4 up and down; the dip lands on each beat; roll swings over a bar.
-  groove: { travelX: 0.45, travelY: 0.18, dip: 0.05, roll: 0.15, fillRoll: 0.25, fillGrow: 0.04 },
+  // The dip lands on each beat; roll swings over a bar. The dance path round the screen went 2026-12-02 (the user).
+  // stretch: tilt, dip and copies each only onBars of every everyBars, taking turns (2026-12-02, the user: not all the time).
+  groove: { dip: 0.05, roll: 0.15, fillRoll: 0.25, fillGrow: 0.04, stretch: { everyBars: 32, onBars: 8, easeBars: 2 } },
   build: { tighten: 0.25, brighten: 0.5 },
   // The drop: out in 0.1 s, back over 1.5 s. scale was 2.2 until 2026-11-16 — measured headless, that threw most of the
   // form off the screen, so the picture stayed thin and dim for ~0.5 s after the drop kick and the drop read as late. Now
   // a smaller throw and a flash: flash is how much brighter the dots are at the top of the burst.
-  // small: the share of the burst a 4-bar break's drop gets; one after 16 bars out gets it all (Features.dropSize,
+  // small: the share of the burst a 4-bar break's drop gets; one after 16 bars out gets it all, and a hand's cut of a bar
+  // or less hands.pulse (analysis/hands.ts burstShare, Features.dropSize,
   // 2026-11-16 — every drop burst alike, a fill's as hard as a long breakdown's).
   burst: { scale: 0.7, flash: 1.5, small: 0.35, outS: 0.1, backS: 1.5 },
   // Fullness (2026-11-12): a dim backdrop of dots behind object forms, and small copies of the form orbiting it while it

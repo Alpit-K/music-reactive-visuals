@@ -1,3 +1,5 @@
+import type { BlendEvent, HandsReading } from '../analysis/hands';
+
 export type Character = 'main' | 'peak' | 'dark';
 /** A moment of the set with its own scenes (design §6): `scenes/pools.ts` lists which. */
 export type Pool = 'main' | 'dark' | 'peak' | 'breakdown' | 'interlude' | 'idle';
@@ -9,7 +11,7 @@ export interface Features {
   tension: number;        // 0..1: a build while the kick is out — grows with time out and the highs
   tensionTurn: number;    // radians turned by tension so far; only grows, so a form never spins back at the drop
   sinceDrop: number;      // seconds since the first kick after 4 bars without one (Infinity before one)
-  dropSize: number;       // 0..1: how big that drop was, by how long the kick had been out (4 bars .. 16)
+  dropSize: number;       // 0..1: the share of the full burst that drop gets (analysis/hands.ts burstShare)
   kick: boolean;          // onset on this frame
   sinceKick: number;      // seconds since the last kick (Infinity before the first)
   bpm: number | null;
@@ -26,6 +28,9 @@ export interface Features {
   rmsDb: number;
   subDominanceDb: number | null; // for the overlay
   tempoBpm: number | null; // 120 s median of played tempo while the kick plays, for the overlay
+  blend: { from: 0 | 1; share: number } | null; // two tracks up (design §5 *Hands*): the incoming one's share of the dots
+  blendEvent: BlendEvent | null; // on the frame a blend starts, is taken or is abandoned
+  hands: HandsReading | null;    // the FLX4, null until a message has arrived — for the overlay
 }
 
 export interface RenderSize { width: number; height: number }
@@ -33,7 +38,8 @@ export interface RenderSize { width: number; height: number }
 /** How one swarm gives way to the next (design §6, 2026-11-13): its dots flow across in one of MORPH_STYLES, or it
  *  goes through nothing — the old one comes apart and the new one builds itself — or it cuts on the bar line. */
 export const MORPH_STYLES = ['own arcs', 'pour as one stream', 'dissolve and condense', 'grow from inside'] as const;
-export type Transition = { kind: 'morph'; style: number } | { kind: 'nothing' } | { kind: 'cut' };
+export type Transition = { kind: 'morph'; style: number } | { kind: 'nothing' } | { kind: 'cut' }
+  | { kind: 'blend' }; // two tracks up (design §5 *Hands*): the morph follows Features.blend's share, not time
 
 /** The echo under a swarm showing (design §6, 2026-11-13, an idea from raVe): each frame keeps the brighter of the new
  *  picture and the last one dimmed — trail where it was, out zoomed outward, in zoomed inward — so motion leaves a fading
@@ -63,4 +69,5 @@ export interface Scene {
 export const SILENT: Features = {
   sub: 0, bass: 0, mids: 0, highs: 0, swell: 0, groove: 0, tension: 0, tensionTurn: 0, sinceDrop: Infinity, dropSize: 0, kick: false, sinceKick: Infinity, bpm: null, beat: 0, beatPhase: 0,
   bar: 0, barLine: false, character: 'main', breakdown: false, idle: true, surge: false, interlude: false, busyness: null, rmsDb: -120, subDominanceDb: null, tempoBpm: null,
+  blend: null, blendEvent: null, hands: null,
 };

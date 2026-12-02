@@ -1,9 +1,10 @@
+import type { BlendEvent } from '../analysis/hands';
 import { CONFIG } from '../config';
 import { pickExcept } from '../scenes/lifeCycle';
 import { MORPH_STYLES, type Character, type Echo, type Pool, type Transition } from '../scenes/types';
 import { rng } from './rng';
 
-export type DirectorEvent = 'start' | 'character' | 'breakdown' | 'drop' | 'rotate' | 'silence' | 'audio-returns' | 'scene-failed' | 'interlude' | 'interlude-ends';
+export type DirectorEvent = 'start' | 'character' | 'breakdown' | 'drop' | 'rotate' | 'silence' | 'audio-returns' | 'scene-failed' | 'interlude' | 'interlude-ends' | 'blend' | 'track' | 'blend-abandoned';
 
 export interface DirectorScene {
   id: string;
@@ -34,6 +35,7 @@ export interface DirectorInput {
   breakdown: boolean;
   idle: boolean;
   interlude: boolean;
+  blendEvent: BlendEvent | null; // the FLX4's faders (design §5 *Hands*); null without one — required, so the wall cannot forget to pass it
 }
 
 /** Chooses which scene is shown and when (design §6). Pure: same seed and inputs → same decisions. */
@@ -55,6 +57,8 @@ export class Director {
   private lastTransition: string | null = null;
   private echoRand: () => number; // its own stream too: echo on or off leaves the scene and transition picks as they were
   private echo: Echo = 'off';
+  // During a blend: what showed before it, to give the wall back if the blend is abandoned.
+  private blendFrom: { id: string; seed: number; echo: Echo; bar: number; time: number } | null = null;
 
   constructor(private scenes: DirectorScene[], seed: number, private echoOn = false) {
     this.rand = rng(seed);
@@ -73,6 +77,21 @@ export class Director {
     }
     const want = this.wanted(i);
     if (this.current === null) return this.show(want, 'start', i, null);
+
+    // A blend (design §5 *Hands*): the incoming track's scene shares the dots by the faders until one track has the wall.
+    // Meanwhile nothing else changes but silence.
+    if (i.blendEvent === 'blend-start' && !this.blendFrom && this.active !== 'idle' && want !== 'idle' && this.isSwarm(this.current)) return this.blendIn(want, i);
+    if (this.blendFrom) {
+      if (i.blendEvent === 'blend-taken') {
+        this.blendFrom = null;
+        this.sceneBar = i.bar;
+        this.sceneTime = i.time;
+        return this.mark('track', i);
+      }
+      if (i.blendEvent === 'blend-abandoned') return this.blendBack(i);
+      if (want !== 'idle') return null;
+      this.blendFrom = null;
+    }
 
     // A breakdown under longBreakdownS keeps the scene: the swarm calms with the groove and bursts on the drop
     // (2026-11-12 — 71 breakdowns in five sets each changed scene and cut back seconds later). The drop is still logged.
@@ -109,6 +128,7 @@ export class Director {
   disable(sceneId: string, i: DirectorInput): Decision | null {
     this.disabled.add(sceneId);
     if (sceneId !== this.current) return null;
+    this.blendFrom = null;
     this.current = null; // so the failed scene is not "current" when excluded from candidates
     return this.show(this.wanted(i), 'scene-failed', i, null);
   }
@@ -186,6 +206,38 @@ export class Director {
     return k === 'nothing' ? { kind: 'nothing' } : k === 'cut' ? { kind: 'cut' } : { kind: 'morph', style: Number(k.split(' ')[1]) };
   }
 
+  private isSwarm(id: string | null): boolean {
+    return this.scenes.some((s) => s.id === id && s.swarm);
+  }
+
+  // The incoming track's scene comes from the pool the music wants now: a character change still waiting out minStayS
+  // is the old track's (set 2026-11-19: peak had ended, and the blend brought in a peak scene for four minutes).
+  private blendIn(want: Pool, i: DirectorInput): Decision | null {
+    const before = { id: this.current!, seed: this.seed, echo: this.echo, bar: this.sceneBar, time: this.sceneTime };
+    const dec = this.show(want, 'blend', i, null);
+    if (!dec) return null;
+    this.blendFrom = before;
+    return this.held(dec);
+  }
+
+  // The scene before the blend comes back as it was — seed, echo and its 64 bars — with the near palette, so the dots
+  // that never left it do not change colour.
+  private blendBack(i: DirectorInput): Decision | null {
+    const prev = this.blendFrom!;
+    this.blendFrom = null;
+    const dec = this.show(this.active!, 'blend-abandoned', i, null, this.active!, prev);
+    if (!dec) return null;
+    this.echo = dec.echo = prev.echo;
+    this.sceneBar = prev.bar;
+    this.sceneTime = prev.time;
+    return this.held(dec);
+  }
+
+  // A blend's morph is driven by the faders (Features.blend), not by time: its length here is nominal.
+  private held(dec: Decision): Decision {
+    return { ...dec, transition: { kind: 'blend' }, crossfadeBeats: null, crossfadeS: 1, colour: 'near' };
+  }
+
   private show(f: Pool, event: DirectorEvent, i: DirectorInput, beats: number | null, from: Pool = f, keep?: { id: string; seed: number }): Decision | null {
     if (this.pool(from).length === 0) from = f;
     let options = this.candidates(from);
@@ -201,7 +253,7 @@ export class Director {
       seed = Math.floor(this.rand() * 2 ** 32);
     }
 
-    const isSwarm = (id: string | null) => this.scenes.some((s) => s.id === id && s.swarm);
+    const isSwarm = (id: string | null) => this.isSwarm(id);
     let transition: Transition = { kind: 'morph', style: 0 };
     if (beats !== null && beats > 0 && isSwarm(this.current) && isSwarm(pick.id)) {
       transition = this.transition(event === 'rotate' || event === 'character');

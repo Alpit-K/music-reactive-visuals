@@ -1,5 +1,6 @@
 import { CONFIG } from '../config';
 import { rng } from '../director/rng';
+import { type EffectId, effectOn } from './effects';
 import type { Features } from './types';
 
 // The life cycle of one showing of a swarm (design §6, 2026-11-13): the user wants forms that build themselves from
@@ -46,8 +47,9 @@ export class LifeCycle {
   private brokeAt = -Infinity;
   private rand: () => number;
 
-  /** `canCopy`: no form of the swarm fills the screen, so copies have room. `canGrow`: one at least does not. */
-  constructor(seed: number, private ownStyle: number, private canCopy: boolean, private canGrow: boolean) {
+  /** `canCopy`: no form of the swarm fills the screen, so copies have room. `canGrow`: one at least does not.
+   *  `never`: effects marked never for the swarm (Swarm.never) — coming apart, drop variety. */
+  constructor(seed: number, private ownStyle: number, private canCopy: boolean, private canGrow: boolean, private never: ReadonlySet<EffectId> = new Set()) {
     this.style = ownStyle;
     this.rand = rng(Math.floor(seed * 1000) ^ 0x11fe);
   }
@@ -62,7 +64,7 @@ export class LifeCycle {
     if (out && !this.breaking) {
       this.breaking = true;
       if (this.breakdown === null || t - this.brokeAt > L.repickBars * bar) {
-        this.breakdown = pickExcept(L.breakdown, lastPick.breakdown, this.rand());
+        this.breakdown = pickExcept(effectOn.apart && !this.never.has('apart') ? L.breakdown : { hold: 1 }, lastPick.breakdown, this.rand());
         lastPick.breakdown = this.breakdown;
         this.style = this.breakdown === 'dust' ? 2 : this.breakdown === 'point' ? 1 : this.ownStyle;
         this.rest = this.breakdown === 'dust' ? REST.dust : this.breakdown === 'point' ? REST.point : REST.none;
@@ -96,7 +98,7 @@ export class LifeCycle {
   private dropped(): void {
     const L = CONFIG.life;
     const w = { ...L.drop, copies: this.canCopy ? L.drop.copies : 0, larger: this.canGrow ? L.drop.larger : 0 };
-    const d = pickExcept(w, lastPick.drop, this.rand());
+    const d = pickExcept(effectOn.dropVariety && !this.never.has('dropVariety') ? w : { same: 1 }, lastPick.drop, this.rand());
     lastPick.drop = d;
     if (d === 'copies') {
       const options = L.copies.filter((n) => n !== this.copies);

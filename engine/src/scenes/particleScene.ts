@@ -3,6 +3,7 @@ import { rng } from '../director/rng';
 import { program } from '../render/gl';
 import { nearestPalette, PALETTES, type PaletteName } from './palettes';
 import { COMMON, type SceneOpts, setUniforms, shaderSeed, uniformLocations } from './shaderScene';
+import { EFFECTS, type EffectId, effectOn, fx } from './effects';
 import { BUILD_STYLES, LifeCycle, REST } from './lifeCycle';
 import { MORPH_STYLES, SILENT, type Features, type RenderSize, type Scene } from './types';
 
@@ -27,6 +28,7 @@ export interface Swarm {
   palettes: PaletteName[]; // one picked per showing; colour runs along and across the shape, shifting with depth
   hueSpeed: number;   // gradient cycles per minute
   facing?: boolean;   // the form faces the camera, which neither turns nor tilts: for forms that fill the screen
+  never?: EffectId[]; // effects that never suit this swarm (effects.ts), marked by the user on the curation page
 }
 
 /** The shapes, by name. Each maps a particle's randoms to a point within ~1 unit — or, for the forms that fill
@@ -102,11 +104,15 @@ export const SHAPES = [
   'caustics',  // light through rippled water, crowding into the web on a pool floor
   'horizon',   // black hole: shadow, photon ring, lensed disc, Doppler beaming, infall that never crosses
   'plotter',   // squares within squares, order sweeping into disorder and back (the user's reference, 2026-11-13)
+  // White dots and fine lines on black, after Max Cooper show visuals the user saw (2026-12-01), redrawn from frames:
+  'orbitfall', // Kepler orbits drawn in faint dots, bright bodies riding them until each drops onto a horizon
+  'gravwell',  // a grid sheet dented by two masses circling each other, deepening into a funnel
+  'stripesphere', // a sphere of dotted rows folded at its middle into a chevron, the dots flowing into the seam
 ] as const;
 export type ShapeName = (typeof SHAPES)[number];
 const I = (n: ShapeName) => SHAPES.indexOf(n);
 
-// Forms that fill the screen: no travel when they groove (it would bare an edge), and no satellites or backdrop.
+// Forms that fill the screen: no dip when they groove (it would bare an edge) — they dip by scale — and no satellites or backdrop.
 // Measured 2026-11-12 with scripts/swarm-check.mjs — at least 40 of the screen's 8 × 6 tiles lit in every shot —
 // plus pearl and sea, which line the whole screen round a dark middle or below a high horizon.
 export const FILLS_SCREEN: readonly ShapeName[] = [
@@ -1148,6 +1154,67 @@ vec3 shape(int s, vec3 r, vec2 q, float t, float seed, inout float sz, inout flo
     hu = 0.1 + 0.6 * d;
     return vec3(p, 0.0);
   }
+  if (s == ${I('orbitfall')}) {
+    // Orbits by Kepler's laws: 24 ellipses, the mass at one focus, drawn in faint dots. Bright bodies ride them,
+    // fastest at the near point (second law) and on the small orbits (third); each in turn drops onto the horizon below,
+    // lies there jolted by the kick, fades, and starts again.
+    float H = -0.55, k = floor(r.x * 24.0);
+    float a = 0.35 + 0.6 * seededBy(seed, k + 50.0), e = 0.15 + 0.6 * seededBy(seed, k + 90.0);
+    float inc = (seededBy(seed, k + 130.0) - 0.5) * 1.3, node = 2.0 * PI * seededBy(seed, k + 170.0);
+    bool body = r.z >= 0.7 && r.z < 0.703;
+    if (r.z < 0.703) {
+      float E = 2.0 * PI * r.y;
+      if (body) {                                         // mean anomaly to eccentric anomaly, by Newton's method
+        float M = 2.0 * PI * fract(r.y * 7.1) + t * 0.5 / pow(a, 1.5);
+        E = M;
+        for (int i = 0; i < 4; i++) E -= (E - e * sin(E) - M) / (1.0 - e * cos(E));
+      }
+      vec3 p = vec3(a * (cos(E) - e), 0.0, a * sqrt(1.0 - e * e) * sin(E));
+      p.yz = rot2(inc) * p.yz;
+      p.xz = rot2(node) * p.xz;
+      if (!body) { sz = 0.35; hu = 0.15 * k / 24.0; return p; }
+      float life = fract(t / 36.0 + fract(r.y * 13.7));
+      sz = 2.2 * smoothstep(0.0, 0.05, life) * (1.0 - smoothstep(0.92, 1.0, life));
+      hu = 0.6;
+      if (life < 0.7) return p;
+      float fall = smoothstep(0.7, 0.8, life);            // drops, gathering pace, and slides in toward the middle
+      vec3 rest = vec3(p.x * 0.5, H + 0.01 + 0.12 * u_kick * fract(r.y * 31.0), p.z * 0.5);
+      return vec3(mix(p.xz, rest.xz, fall), mix(p.y, rest.y, fall * fall)).xzy;
+    }
+    float rad = 1.5 * pow(r.x, 1.5), ang = 2.0 * PI * r.y;  // the horizon: a flat disc, densest at the middle
+    sz = 0.4; hu = 0.3;
+    return vec3(rad * cos(ang), H, rad * sin(ang));
+  }
+  if (s == ${I('gravwell')}) {
+    // Spacetime as a rubber sheet: a grid of dotted lines dented by two masses circling each other. Over ~48 s they close
+    // in and speed up and the dent deepens into a funnel, then eases back. Simpler since 2026-12-02 (the user: "too much
+    // happening and slightly glitchy"): no bodies rolling down the throat, slower masses, and the dent eases into its
+    // depth — it spiked to a hard floor under a passing mass, so the dots nearby jumped.
+    float deep = 0.5 - 0.5 * cos(t * 2.0 * PI / 48.0);
+    float orb = 0.45 * (1.0 - 0.6 * deep), ang = t * (0.25 + 0.5 * deep);
+    vec2 m1 = orb * vec2(cos(ang), sin(ang));
+    float line = floor(r.x * 25.0) / 24.0 * 2.0 - 1.0, along = r.y * 2.0 - 1.0;
+    vec2 xz = 1.1 * (r.z < 0.5 ? vec2(line, along) : vec2(along, line));
+    sz = 0.35;
+    float eps = mix(0.15, 0.08, deep);
+    float well = 0.06 / (length(xz - m1) + eps) + 0.06 / (length(xz + m1) + eps);
+    hu = 0.2 + 0.3 * min(well, 1.0);
+    return vec3(xz.x, 0.15 - 1.2 * (1.0 - exp(-well * (0.6 + 0.6 * deep) / 1.2)), xz.y);
+  }
+  if (s == ${I('stripesphere')}) {
+    // A sphere of dotted rows, tilted and folded at its middle so the two halves' rows meet in a chevron, the dots
+    // flowing along them into the seam. Each row's dots are fixed places, several particles to a place, so they read
+    // as dots. (Two whole sets of rows crossing read as noise: front and back made four.)
+    float rows = 28.0, k = floor(r.x * rows);
+    float lat = (k + 0.5) / rows * PI, n = max(floor(150.0 * sin(lat)), 6.0);
+    float lon = floor(fract(r.y + t * 0.004) * n) / n * 2.0 * PI;
+    vec3 p = 0.85 * vec3(sin(lat) * cos(lon), cos(lat), sin(lat) * sin(lon));
+    p.xy = rot2(0.35 + 0.2 * sin(t * 0.07)) * p.xy;
+    p.x = abs(p.x);
+    if (r.z < 0.5) p.x = -p.x;
+    sz = 0.6; hu = 0.1 + 0.2 * k / rows;
+    return p;
+  }
   if (s >= 58 && s <= 60) {                               // octahedron, dodecahedron, icosahedron: dots sent out from the centre to the surface
     float edge;
     vec3 d = sphereDir(r.xy);                             // random, not the lattice: its rows bunch at the poles
@@ -1168,16 +1235,18 @@ ${SHAPE_GLSL}
 ${FILLS_GLSL}struct Swarm {
   float count, hold, morph, spin, kick, breathe, cloud, swirl, size, bright, hueSpeed, seed;
   float backdrop, perSat, nsat;                           // dots in the backdrop and in each copy, and how many copies: layout()
-  float arrange, path;                                    // index into ARRANGEMENTS and PATHS, picked per showing: choices()
+  float arrange;                                          // index into ARRANGEMENTS, picked per showing: choices()
   float life, lifeStyle, rest, gather, copies, grow;      // the life cycle (lifeCycle.ts): how much is built, how, what is left and how far it has gathered, copies
   bool clockBars, stepTurn, facing;
   int nshapes;
   int shapes[${SHAPES.length}];
   vec3 pal[5];
+  float allow[${EFFECTS.length}];                         // 0: an effect marked never for this swarm (Swarm.never)
 };
 uniform Swarm u_to, u_from;
 uniform float u_mix;                                      // progress of a morph out of u_from; 1 = none
-uniform int u_morphStyle;                                 // index into MORPH_STYLES, or ${MORPH_STYLES.length}: through nothing
+uniform float u_fx[${EFFECTS.length}];                                 // 1 on, 0 off, per effect (effects.ts): the curation page's keys 2–0
+uniform int u_morphStyle;                                 // index into MORPH_STYLES, or ${MORPH_STYLES.length}: through nothing, ${MORPH_STYLES.length + 1}: a blend
 out vec3 v_col;
 out float v_alpha;
 struct Point { vec3 p; vec3 col; float alpha; float size; float fill; float bg; }; // fill: a form that fills the screen; bg: a backdrop dot
@@ -1194,15 +1263,19 @@ int shapeAt(Swarm S, float step) {                        // consecutive steps n
 vec3 palette(Swarm S, float g) { int i = int(g * 4.0); return mix(S.pal[i], S.pal[i + 1], fract(g * 4.0)); }
 float fillAt(Swarm S, float step) { return fills(shapeAt(S, step)) ? 1.0 : 0.0; }
 float total(Swarm S) { return S.backdrop + S.count + S.nsat * S.perSat; }
-// The groove's path for this showing (PATHS), a dip landing on each beat: sway, figure of eight, circle, or a step.
-vec2 travel(float path, float beat) {
-  float B = 2.0 * PI * beat, tx = ${CONFIG.groove.travelX.toFixed(4)}, ty = ${CONFIG.groove.travelY.toFixed(4)};
-  float dip = ${CONFIG.groove.dip.toFixed(4)} * (0.5 + 0.5 * cos(B));
-  if (path < 0.5) return vec2(tx * sin(B / 8.0), ty * sin(B / 16.0 + 1.3) - dip);
-  if (path < 1.5) return vec2(tx * sin(B / 8.0), 1.3 * ty * sin(B / 4.0) - dip);
-  if (path < 2.5) return vec2(0.8 * tx * cos(B / 8.0), 1.8 * ty * sin(B / 8.0) - dip);
-  return vec2(0.7 * tx * sin(B / 8.0), -2.5 * dip);
+// The groove's dip, landing on each beat. The dance path that carried the form round the screen went 2026-12-02 (the user).
+// An effect's share for one swarm: switched on (u_fx) and not marked never for it (allow).
+float fxOn(Swarm S, int i) { return u_fx[i] * S.allow[i]; }
+// The same for the whole picture, after any morph: from the old swarm's to the new one's as the morph runs.
+float fxPicture(int i) { return u_fx[i] * (u_mix < 1.0 ? mix(u_from.allow[i], u_to.allow[i], u_mix) : u_to.allow[i]); }
+// 0..1: whether a stretch of tilt (turn 0), beat dip (1) or copies (2) is under way (2026-12-02, the user: not all the
+// time — constant tilt made them feel sick). Each eases in for onBars of every everyBars, a third of the cycle after the
+// one before, so they take turns. Counted on the session's bars, not per showing, so a scene change never cuts one off.
+float stretch(float turn) {
+  float x = mod(u_beat / 4.0 - turn * ${CONFIG.groove.stretch.everyBars.toFixed(1)} / 3.0, ${CONFIG.groove.stretch.everyBars.toFixed(1)});
+  return smoothstep(0.0, ${CONFIG.groove.stretch.easeBars.toFixed(1)}, x) * (1.0 - smoothstep(${CONFIG.groove.stretch.onBars.toFixed(1)}, ${CONFIG.groove.stretch.onBars.toFixed(1)} + ${CONFIG.groove.stretch.easeBars.toFixed(1)}, x));
 }
+float beatDip(Swarm S, float beat) { return ${CONFIG.groove.dip.toFixed(4)} * fxOn(S, ${fx('dip')}) * stretch(1.0) * (0.5 + 0.5 * cos(2.0 * PI * beat)); }
 // Where a dot rests once its form has come apart (lifeCycle.ts REST), keyed on the dot's own index, not its role, so a
 // form that comes back as copies takes its dots from where they lie.
 vec3 dustAt(float id) {
@@ -1235,7 +1308,7 @@ Point swarm(Swarm S) {
         + 0.12 * vec3(sin(u_time * 0.07 + r.y * 20.0), cos(u_time * 0.05 + r.x * 20.0), 0.0);
     o.col = palette(S, fract(0.5 * r.x + 0.3 * r.y + u_time * S.hueSpeed / 120.0));
     o.fill = mix(fillAt(S, step), fillAt(S, step + 1.0), S.nshapes < 2 ? 0.0 : smoothstep(1.0 - S.morph, 1.0, local));
-    o.alpha = ${CONFIG.fullness.backdropAlpha.toFixed(3)} * S.bright * (1.0 - o.fill);
+    o.alpha = ${CONFIG.fullness.backdropAlpha.toFixed(3)} * S.bright * (1.0 - o.fill) * fxOn(S, ${fx('copies')});
     o.size = S.size;
     o.bg = 1.0;
     return o;
@@ -1278,10 +1351,10 @@ Point swarm(Swarm S) {
   // The kick sends a ripple out from the centre rather than the whole form jumping at once; the bass swells it
   // slowly (u_swell is smoothed), not hit by hit. CONFIG.ripple: a quick rise and travel, so it lands on the kick.
   float w = u_kick - ${CONFIG.ripple.edgeS.toFixed(3)} * length(sp);
-  float ripple = w > 0.0 ? smoothstep(0.0, ${CONFIG.ripple.riseS.toFixed(3)}, w) * exp(-w * 2.5) : 0.0;
-  p *= 1.0 + ${CONFIG.ripple.gain.toFixed(3)} * S.kick * ripple * (0.4 + rnd(4u, sd)) + S.breathe * u_swell;
+  float ripple = w > 0.0 ? smoothstep(0.0, ${CONFIG.ripple.riseS.toFixed(3)}, w) * exp(-w * 2.5) * fxOn(S, ${fx('ripple')}) : 0.0;
+  p *= 1.0 + ${CONFIG.ripple.gain.toFixed(3)} * S.kick * ripple * (0.4 + rnd(4u, sd)) + S.breathe * u_swell * fxOn(S, ${fx('swell')});
   float bars = u_beat / 4.0;
-  float yaw = u_time * S.spin * 2.0 * PI / 60.0 + seededBy(sd, 4.0) * 6.2832 + u_tensionTurn // a build turns it faster
+  float yaw = u_time * S.spin * 2.0 * PI / 60.0 + seededBy(sd, 4.0) * 6.2832 + u_tensionTurn * fxOn(S, ${fx('build')}) // a build turns it faster
             + (S.stepTurn ? 0.5236 * (floor(bars) + smoothstep(0.0, 0.25, fract(bars))) : 0.0);
   o.p = S.facing ? p : rot(p, yaw + (S.copies > 1.5 ? k * 1.1 : 0.0), 0.35 + 0.25 * sin(u_time * 0.05 + seededBy(sd, 5.0) * 6.0));
   o.size = S.size * mix(sa, sb, m);
@@ -1292,8 +1365,10 @@ Point swarm(Swarm S) {
   o.fill = mix(fillAt(S, step), S.nshapes < 2 ? fillAt(S, step) : fillAt(S, step + 1.0), m);
   o.bg = 0.0;
   // Copies of the form, arranged per showing (ARRANGEMENTS, 2026-11-12), never beside a form that fills the screen;
-  // the groove moves each along this showing's path.
+  // the groove dips each on the beat, a copy of a troupe or grid a beat behind the one before.
   float f = o.fill, A = S.arrange, lag = 0.0, mirrorSide = 1.0; // mirrorSide: -1 the lead's side of a mirror, 1 the copy's
+  // ar: how far the arrangement is out — only in its stretch, so the copies grow out of the lead and back into it.
+  float ar = (1.0 - f) * fxOn(S, ${fx('copies')}) * stretch(2.0);
   if (S.copies > 0.5) {
     // Copies on a grid over the screen, each a beat behind the one before and turned its own way; one alone is larger.
     float N = S.copies, cols = N < 1.5 ? 1.0 : N < 2.5 ? 2.0 : N < 3.5 ? 3.0 : N < 4.5 ? 2.0 : 3.0, rows = ceil(N / cols);
@@ -1314,17 +1389,15 @@ Point swarm(Swarm S) {
     // Troupe: three forms in a line, each copy a beat behind the one before, like a dance line.
     float slot = k < 0.0 ? 0.0 : (k < 0.5 ? -1.0 : 1.0);
     lag = k + 1.0;
-    o.p = o.p * mix(${CONFIG.fullness.troupeScale.toFixed(3)}, 1.0, f) + vec3(slot * ${CONFIG.fullness.troupeGap.toFixed(3)} * (1.0 - f), 0.0, 0.0);
+    o.p = o.p * mix(1.0, ${CONFIG.fullness.troupeScale.toFixed(3)}, ar) + vec3(slot * ${CONFIG.fullness.troupeGap.toFixed(3)} * ar, 0.0, 0.0);
   } else {
     // Mirror: the lead on the left and its reflection on the right, the copy dancing as the lead's mirror image.
     mirrorSide = k < 0.0 ? -1.0 : 1.0;
-    o.p.x = mix(mirrorSide * (${CONFIG.fullness.mirrorGap.toFixed(3)} - o.p.x * ${CONFIG.fullness.mirrorScale.toFixed(3)}), o.p.x, f);
-    o.p.yz *= mix(${CONFIG.fullness.mirrorScale.toFixed(3)}, 1.0, f);
+    o.p.x = mix(o.p.x, mirrorSide * (${CONFIG.fullness.mirrorGap.toFixed(3)} - o.p.x * ${CONFIG.fullness.mirrorScale.toFixed(3)}), ar);
+    o.p.yz *= mix(1.0, ${CONFIG.fullness.mirrorScale.toFixed(3)}, ar);
   }
-  if (k >= 0.0 && S.copies < 0.5) o.alpha *= 1.0 - f;
-  vec2 tr = travel(S.path, u_beat - lag) * (S.copies > 1.5 ? 0.4 : A < 0.5 || S.copies > 0.5 ? 1.0 : 0.5);
-  if (A > 1.5 && mirrorSide > 0.0 && S.copies < 0.5) tr.x = -tr.x; // the reflection dances mirror-wise
-  o.p.xy += (1.0 - f) * u_groove * tr;
+  if (k >= 0.0 && S.copies < 0.5) o.alpha *= ar;
+  o.p.y -= (1.0 - f) * u_groove * beatDip(S, u_beat - lag) * (S.copies > 1.5 ? 0.4 : A < 0.5 || S.copies > 0.5 ? 1.0 : 0.5);
   // Life, after the arrangement: fade and shrink by lp, a bright edge where a line is drawing itself; dots gathering from
   // dust fly in from it, and the dots left when the form has come apart (REST) rest as dust or one glowing point.
   o.alpha *= st < 0.5 ? smoothstep(0.0, 0.5, lp) * (1.0 + 1.5 * sin(PI * lp)) : st < 1.5 ? smoothstep(0.0, 0.4, lp)
@@ -1351,6 +1424,14 @@ void main() {
     Point a = swarm(u_from);
     float id = float(gl_VertexID);
     float m = smoothstep(0.0, 1.0, clamp((u_mix - rnd(8u, u_to.seed) * 0.5) / 0.5, 0.0, 1.0));
+    if (u_morphStyle == ${MORPH_STYLES.length + 1}) {
+      // A blend (design §5 Hands): u_mix is the incoming track's share. Each dot crosses within a narrow band of its own
+      // threshold, so a held share is two forms, not every dot stopped half-way; thresholds start at the band, so at
+      // share 0 every dot is still the old form's.
+      float band = ${CONFIG.hands.blendBand.toFixed(4)};
+      float r = band + rnd(8u, u_to.seed) * (1.0 - band);
+      m = smoothstep(r - band, r, u_mix);
+    }
     if (id < total(u_from) && id < total(u_to)) {
       vec3 dir = normalize(vec3(rnd(4u, u_to.seed), rnd(5u, u_to.seed), rnd(6u, u_to.seed)) - 0.5);
       vec3 p = mix(a.p, o.p, m) + sin(PI * m) * 0.35 * cross(normalize(o.p - a.p + 1e-4), dir);
@@ -1391,18 +1472,18 @@ void main() {
     }
   }
   // Roll, build and drop move the whole picture, after any morph, so both swarms of a morph move as one; each form's
-  // travel along its path is set in swarm(), as its copies each take their own.
-  // Groove (design §6): an object form travels in slow beat-locked arcs, dipping on each beat and rolling; a form
+  // dip is set in swarm(), as its copies each take their own.
+  // Groove (design §6): an object form dips on each beat and rolls; a form
   // that fills the screen only rolls a little and dips by scale, grown slightly so no edge shows.
   float g = u_groove, f = o.fill, B = 2.0 * PI * u_beat;
   vec2 still = o.p.xy;                                    // the backdrop keeps its place
-  float roll = ${CONFIG.groove.roll.toFixed(4)} * sin(B / 4.0) * g * mix(1.0, ${CONFIG.groove.fillRoll.toFixed(4)}, f);
-  o.p.xy = rot2(roll) * o.p.xy * (1.0 + f * g * (${CONFIG.groove.fillGrow.toFixed(4)} + ${CONFIG.groove.dip.toFixed(4)} * 0.3 * (0.5 + 0.5 * cos(B))));
+  float roll = ${CONFIG.groove.roll.toFixed(4)} * fxPicture(${fx('tilt')}) * stretch(0.0) * sin(B / 4.0) * g * mix(1.0, ${CONFIG.groove.fillRoll.toFixed(4)}, f);
+  o.p.xy = rot2(roll) * o.p.xy * (1.0 + f * g * (${CONFIG.groove.fillGrow.toFixed(4)} + ${CONFIG.groove.dip.toFixed(4)} * fxPicture(${fx('dip')}) * stretch(1.0) * 0.3 * (0.5 + 0.5 * cos(B))));
   // A build tightens an object form and brightens any; the drop blows the picture out and lets it fall back.
-  o.p.xy *= 1.0 - ${CONFIG.build.tighten.toFixed(4)} * u_tension * (1.0 - f);
-  o.alpha *= 1.0 + ${CONFIG.build.brighten.toFixed(4)} * u_tension * (1.0 - o.bg);
+  o.p.xy *= 1.0 - ${CONFIG.build.tighten.toFixed(4)} * u_tension * fxPicture(${fx('build')}) * (1.0 - f);
+  o.alpha *= 1.0 + ${CONFIG.build.brighten.toFixed(4)} * u_tension * fxPicture(${fx('build')}) * (1.0 - o.bg);
   float burst = u_drop < ${CONFIG.burst.outS.toFixed(4)} ? smoothstep(0.0, ${CONFIG.burst.outS.toFixed(4)}, u_drop) : exp(-(u_drop - ${CONFIG.burst.outS.toFixed(4)}) * 3.0 / ${CONFIG.burst.backS.toFixed(4)});
-  burst *= mix(${CONFIG.burst.small.toFixed(4)}, 1.0, u_dropSize);
+  burst *= u_dropSize * fxPicture(${fx('burst')});                                    // the share of the full burst (analysis/hands.ts burstShare)
   o.p.xy *= 1.0 + ${CONFIG.burst.scale.toFixed(4)} * burst;
   o.alpha *= 1.0 + ${CONFIG.burst.flash.toFixed(4)} * burst;
   o.p.xy = mix(o.p.xy, still, o.bg);
@@ -1429,19 +1510,26 @@ void main() {
 }`;
 
 // Picked per showing, so one swarm looks different each time (2026-11-12, the user's ask: "a bit more random"). How
-// its copies stand; which path its dance takes; how it morphs in — all four styles were liked on the curation page.
+// its copies stand; how it morphs in — all four styles were liked on the curation page.
 export const ARRANGEMENTS = ['orbit', 'troupe', 'mirror'] as const;
 export type Arrangement = (typeof ARRANGEMENTS)[number];
-export const PATHS = ['sway', 'figure of eight', 'circle', 'step'] as const;
 
 /** A showing's picks, from its seed alone, so a set replays as it played. How it morphs in is the director's pick
  *  (Transition); how it builds itself and comes apart is its own (BUILD_STYLES). */
 export function choices(seed: number) {
   const r = rng(Math.floor(seed * 1000) ^ 0x5eed);
-  return { arrangement: ARRANGEMENTS[Math.floor(r() * ARRANGEMENTS.length)], path: Math.floor(r() * PATHS.length), build: Math.floor(r() * BUILD_STYLES.length) };
+  return { arrangement: ARRANGEMENTS[Math.floor(r() * ARRANGEMENTS.length)], build: Math.floor(r() * BUILD_STYLES.length) };
 }
 
-interface Showing { sw: Swarm; seed: number; pal: number[]; arrangement: Arrangement; path: number; build: number; fills: boolean; lc: LifeCycle }
+interface Showing { sw: Swarm; seed: number; pal: number[]; arrangement: Arrangement; build: number; fills: boolean; lc: LifeCycle; never: ReadonlySet<EffectId>;
+  blendOf?: Showing } // during a blend, the showing it is blending out of
+
+/** An abandoned blend gives the wall back to the showing it left — its palette, picks and life cycle as they stand —
+ *  not a fresh one of the same seed, whose near palette and whole form could jump (review, 2026-11-19). */
+export function blendedBack(incoming: Showing | undefined, sw: Swarm, seed: number): Showing | null {
+  const prev = incoming?.blendOf;
+  return prev && prev.sw === sw && prev.seed === seed ? prev : null;
+}
 
 /** A swarm's dots by role, in index order: backdrop, lead form, then each copy (CONFIG.fullness). A mirror copy has
  *  every dot of the lead, or it would not be a reflection. A swarm whose forms all fill the screen draws neither. */
@@ -1456,20 +1544,26 @@ export function layout(count: number, arrangement: Arrangement, fills: boolean) 
 }
 const layoutOf = (s: Showing) => layout(s.sw.count, s.arrangement, s.fills);
 
+// Effects marked never, by swarm id (Swarm.never): one set for a swarm and every one of its forms, which the curation
+// page changes in place (Shift with an effect's key) to show a mark before it is written into the swarm's file.
+const nevers = new Map<string, Set<EffectId>>();
+/** The never set of the swarm `id` belongs to (a form's id names its swarm first), or undefined for a scene that is no swarm. */
+export const neverWith = (id: string) => nevers.get(id.split(' › ')[0]);
+
 // Swarms set up and not yet disposed, so an incoming swarm can take over the points of the one showing.
 const live = new WeakMap<Scene, Showing>();
 
 // One program for every swarm, built on first use and kept for the context's life: every swarm's source is the
 // same, and building it took ~42 ms — a dropped frame or three on each scene change (2026-10-10). Its uniforms are
 // shared too, so each swarm sets its own on every frame rather than trusting what the last one left.
-interface Shared { prog: WebGLProgram; vao: WebGLVertexArrayObject; loc: ReturnType<typeof uniformLocations>; mix: WebGLUniformLocation | null; style: WebGLUniformLocation | null; at: Map<string, WebGLUniformLocation | null> }
+interface Shared { prog: WebGLProgram; vao: WebGLVertexArrayObject; loc: ReturnType<typeof uniformLocations>; mix: WebGLUniformLocation | null; style: WebGLUniformLocation | null; fx: WebGLUniformLocation | null; at: Map<string, WebGLUniformLocation | null> }
 const shared = new WeakMap<WebGL2RenderingContext, Shared>();
 
 function sharedProgram(g: WebGL2RenderingContext): Shared {
   let s = shared.get(g);
   if (!s) {
     const prog = program(g, COMMON + VERT, FRAG);
-    s = { prog, vao: g.createVertexArray(), loc: uniformLocations(g, prog), mix: g.getUniformLocation(prog, 'u_mix'), style: g.getUniformLocation(prog, 'u_morphStyle'), at: new Map() };
+    s = { prog, vao: g.createVertexArray(), loc: uniformLocations(g, prog), mix: g.getUniformLocation(prog, 'u_mix'), style: g.getUniformLocation(prog, 'u_morphStyle'), fx: g.getUniformLocation(prog, 'u_fx[0]'), at: new Map() };
     shared.set(g, s);
   }
   return s;
@@ -1485,7 +1579,7 @@ function setSwarm(g: WebGL2RenderingContext, sh: Shared, name: 'u_to' | 'u_from'
   };
   const { sw } = s;
   const { backdrop, perSatellite, satellites } = layoutOf(s);
-  const floats = { backdrop, perSat: perSatellite, nsat: satellites, arrange: ARRANGEMENTS.indexOf(s.arrangement), path: s.path, count: sw.count, hold: sw.hold, morph: sw.morph, spin: sw.spin, kick: sw.kick, breathe: sw.breathe, cloud: sw.cloud, swirl: sw.swirl, size: sw.size, bright: sw.bright, hueSpeed: sw.hueSpeed, seed: s.seed,
+  const floats = { backdrop, perSat: perSatellite, nsat: satellites, arrange: ARRANGEMENTS.indexOf(s.arrangement), count: sw.count, hold: sw.hold, morph: sw.morph, spin: sw.spin, kick: sw.kick, breathe: sw.breathe, cloud: sw.cloud, swirl: sw.swirl, size: sw.size, bright: sw.bright, hueSpeed: sw.hueSpeed, seed: s.seed,
     life, lifeStyle: s.lc.style, rest, gather: s.lc.gather, copies: s.lc.copies, grow: CONFIG.life.larger };
   for (const [k, v] of Object.entries(floats)) g.uniform1f(at(k), v);
   g.uniform1i(at('clockBars'), sw.clock === 'bars' ? 1 : 0);
@@ -1495,12 +1589,16 @@ function setSwarm(g: WebGL2RenderingContext, sh: Shared, name: 'u_to' | 'u_from'
   const ids = sw.shapes.map((n) => SHAPES.indexOf(n));
   g.uniform1iv(at('shapes[0]'), [...ids, ...Array(SHAPES.length - ids.length).fill(0)]);
   g.uniform3fv(at('pal[0]'), s.pal);
+  g.uniform1fv(at('allow[0]'), EFFECTS.map((e) => (s.never.has(e.id) ? 0 : 1)));
 }
 
 export function particleScene(meta: { id: string; enabled?: boolean }, sw: Swarm, opts: SceneOpts = {}): Scene {
   let gl: WebGL2RenderingContext | null = null;
   let sh: Shared | null = null;
-  let morph: { start: number; seconds: number; count: number; from: Showing; nothing: boolean; style: number } | null = null;
+  const base = meta.id.split(' › ')[0];
+  if (!nevers.has(base)) nevers.set(base, new Set(sw.never));
+  const never = nevers.get(base)!;
+  let morph: { start: number; seconds: number; count: number; from: Showing; nothing: boolean; style: number; blend: boolean } | null = null;
 
   const scene: Scene = {
     id: meta.id,
@@ -1517,19 +1615,26 @@ export function particleScene(meta: { id: string; enabled?: boolean }, sw: Swarm
       const stops = PALETTES[sw.palettes[seed % sw.palettes.length | 0]];
       const picks = choices(seed);
       const fills = sw.shapes.every((n) => FILLS_SCREEN.includes(n));
-      const lc = new LifeCycle(seed, picks.build, !sw.shapes.some((n) => FILLS_SCREEN.includes(n)), !fills);
-      live.set(scene, { sw, seed, pal: [...stops, stops[0]].flat(), ...picks, fills, lc });
+      const lc = new LifeCycle(seed, picks.build, !sw.shapes.some((n) => FILLS_SCREEN.includes(n)), !fills, never);
+      live.set(scene, { sw, seed, pal: [...stops, stops[0]].flat(), ...picks, fills, lc, never });
     },
     morphFrom(from, time, seconds, colour, transition) {
       const old = live.get(from);
       const showing = live.get(scene);
       if (!old || !sh || !showing) return false;
+      const back = transition.kind === 'blend' ? blendedBack(old, sw, showing.seed) : null;
+      if (back) {
+        live.set(scene, back);
+        morph = null;
+        return true;
+      }
+      if (transition.kind === 'blend') showing.blendOf = old;
       if (colour === 'near') {
         const stops = PALETTES[nearestPalette(old.pal, sw.palettes)];
         showing.pal = [...stops, stops[0]].flat();
       }
       morph = { start: time, seconds, count: Math.max(layoutOf(old).total, layoutOf(showing).total), from: old,
-                nothing: transition.kind === 'nothing', style: transition.kind === 'morph' ? transition.style : 0 };
+                nothing: transition.kind === 'nothing', style: transition.kind === 'morph' ? transition.style : 0, blend: transition.kind === 'blend' };
       return true;
     },
     render(time: number, f: Features, size: RenderSize) {
@@ -1539,13 +1644,17 @@ export function particleScene(meta: { id: string; enabled?: boolean }, sw: Swarm
       gl.bindVertexArray(sh.vao);
       setUniforms(gl, sh.loc, showing.seed, time, f, size, opts);
       showing.lc.update(time, opts.deaf ? SILENT : f);
-      const t = morph ? Math.min(1, Math.max(0, (time - morph.start) / morph.seconds)) : 1;
+      // A blend follows the faders' share, and ends when the blend does (Features.blend null); any other morph runs on time.
+      const t = !morph ? 1 : morph.blend ? (f.blend?.share ?? 1) : Math.min(1, Math.max(0, (time - morph.start) / morph.seconds));
+      if (morph?.blend) morph.from.lc.update(time, opts.deaf ? SILENT : f); // a blend can hold minutes: the old form lives on
+      if (morph?.blend && f.blend === null) showing.blendOf = undefined;  // the blend is over: let the old showing go
       // Through nothing: the old swarm comes apart by outEnd, its leftovers too; the new one builds from inStart.
       const N = CONFIG.life.nothing;
       setSwarm(gl, sh, 'u_to', showing, showing.lc.life * (morph?.nothing ? smooth(N.inStart, 1, t) : 1), showing.lc.rest);
       if (morph) setSwarm(gl, sh, 'u_from', morph.from, morph.from.lc.life * (morph.nothing ? 1 - smooth(0, N.outEnd, t) : 1), morph.nothing ? REST.none : morph.from.lc.rest);
       gl.uniform1f(sh.mix, t);
-      gl.uniform1i(sh.style, morph?.nothing ? MORPH_STYLES.length : (morph?.style ?? 0));
+      gl.uniform1fv(sh.fx, EFFECTS.map((e) => (effectOn[e.id] ? 1 : 0)));
+      gl.uniform1i(sh.style, morph?.nothing ? MORPH_STYLES.length : morph?.blend ? MORPH_STYLES.length + 1 : (morph?.style ?? 0));
       const count = morph ? morph.count : layoutOf(showing).total;
       if (t >= 1) morph = null;
       gl.clearColor(0, 0, 0, 1);
@@ -1560,7 +1669,7 @@ export function particleScene(meta: { id: string; enabled?: boolean }, sw: Swarm
       const s = live.get(scene);
       if (!s) return '';
       const { lc } = s;
-      return `${s.arrangement}, ${PATHS[s.path]}, builds: ${BUILD_STYLES[s.build]}   life ${lc.life.toFixed(2)}`
+      return `${s.arrangement}, builds: ${BUILD_STYLES[s.build]}   life ${lc.life.toFixed(2)}`
         + `${lc.breakdown ? `  last breakdown: ${lc.breakdown}` : ''}${lc.copies === 1 ? '  larger' : lc.copies > 1 ? `  ${lc.copies} copies` : ''}`;
     },
     dispose() {

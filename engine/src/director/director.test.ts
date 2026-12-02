@@ -11,7 +11,7 @@ const SCENES: { id: string; pools: Pool[] }[] = [
 ];
 const fam = (id: string | null) => SCENES.find((s) => s.id === id)?.pools[0];
 const input = (s: Partial<DirectorInput> = {}): DirectorInput => ({
-  time: 0, bar: 0, barLine: false, bpm: 128, character: 'main', breakdown: false, idle: false, interlude: false, ...s,
+  time: 0, bar: 0, barLine: false, bpm: 128, character: 'main', breakdown: false, idle: false, interlude: false, blendEvent: null, ...s,
 });
 
 /** Up to the drop of a breakdown long enough to change scene: the flag from `from` s, the switch at bar `bar`. */
@@ -167,7 +167,7 @@ describe('Director', () => {
       const start = d.update(input())!;
       const dec = d.update(input({ time: CONFIG.director.minStayS, bar: 1, barLine: true, character: 'peak' }))!;
       expect(dec.sceneId).toBe('ps');
-      const swarmBeats = { morph: CONFIG.director.morphBeats, nothing: CONFIG.director.transition.nothingBeats, cut: 0 }[dec.transition.kind];
+      const swarmBeats = ({ morph: CONFIG.director.morphBeats, nothing: CONFIG.director.transition.nothingBeats, cut: 0 } as Record<string, number>)[dec.transition.kind];
       expect(dec.crossfadeBeats).toBe(start.sceneId === 'g1' ? CONFIG.director.crossfadeBeats.character : swarmBeats);
     }
   });
@@ -481,5 +481,92 @@ describe('Director in dark sections', () => {
     for (const id of darkPool) f.disable(id, input({ character: 'dark' }));
     const dec = f.update(input({ time: 1, character: 'dark' }))!;
     expect(fam(dec.sceneId)).toBe('main');
+  });
+});
+
+describe('Director — blends (design §5 Hands)', () => {
+  const SWARMS: DirectorScene[] = SCENES.map((s) => ({ ...s, swarm: true }));
+  const blendIn = (d: Director, at = 5, bar = 2) => d.update(input({ time: at, bar, blendEvent: 'blend-start' }))!;
+
+  it('brings in another scene of the pool showing, held by the faders', () => {
+    const d = new Director(SWARMS, 1);
+    const start = d.update(input())!;
+    const dec = blendIn(d);
+    expect(dec.event).toBe('blend');
+    expect(fam(dec.sceneId)).toBe('main');
+    expect(dec.sceneId).not.toBe(start.sceneId);
+    expect(dec.transition).toEqual({ kind: 'blend' });
+  });
+
+  it('brings in a scene of the pool the music wants now, not one whose change is still waiting (set 2026-11-19)', () => {
+    const d = new Director(SWARMS, 1);
+    d.update(input());
+    const peak = d.update(input({ time: CONFIG.director.minStayS, bar: 40, barLine: true, character: 'peak' }))!;
+    expect(fam(peak.sceneId)).toBe('peak');
+    // Peak has ended, but its scene must stay minStayS before main returns: a blend now is the new track's, in main.
+    expect(d.update(input({ time: CONFIG.director.minStayS + 10, bar: 45, barLine: true }))).toBeNull();
+    const dec = d.update(input({ time: CONFIG.director.minStayS + 11, bar: 46, blendEvent: 'blend-start' }))!;
+    expect(dec.event).toBe('blend');
+    expect(fam(dec.sceneId)).toBe('main');
+  });
+
+  it('ignores a blend under a scene that is not a swarm', () => {
+    const d = new Director(SCENES, 1);
+    d.update(input());
+    expect(d.update(input({ time: 5, bar: 2, blendEvent: 'blend-start' }))).toBeNull();
+  });
+
+  it('rotates nothing during a blend', () => {
+    const d = new Director(SWARMS, 1);
+    d.update(input());
+    blendIn(d);
+    for (let bar = 3; bar < 2 + 2 * CONFIG.director.rotateBars; bar++) expect(d.update(input({ time: 5 + bar, bar, barLine: true }))).toBeNull();
+  });
+
+  it('holds a character change until the blend ends, then waits the minimum stay', () => {
+    const d = new Director(SWARMS, 1);
+    d.update(input());
+    blendIn(d);
+    expect(d.update(input({ time: 100, bar: 40, barLine: true, character: 'peak' }))).toBeNull();
+    const track = d.update(input({ time: 110, bar: 44, character: 'peak', blendEvent: 'blend-taken' }))!;
+    expect(track.event).toBe('track');
+    expect(d.update(input({ time: 111, bar: 45, barLine: true, character: 'peak' }))).toBeNull();
+    const dec = d.update(input({ time: 110 + CONFIG.director.minStayS, bar: 70, barLine: true, character: 'peak' }))!;
+    expect(dec.event).toBe('character');
+  });
+
+  it('logs the new track taking over on the same scene, and counts its 64 bars from there', () => {
+    const d = new Director(SWARMS, 1);
+    d.update(input());
+    const blend = blendIn(d);
+    const track = d.update(input({ time: 60, bar: 50, blendEvent: 'blend-taken' }))!;
+    expect(track.event).toBe('track');
+    expect(track.sceneId).toBe(blend.sceneId);
+    expect(track.seed).toBe(blend.seed);
+    expect(d.update(input({ time: 200, bar: 50 + CONFIG.director.rotateBars - 1, barLine: true }))).toBeNull();
+    expect(d.update(input({ time: 201, bar: 50 + CONFIG.director.rotateBars, barLine: true }))!.event).toBe('rotate');
+  });
+
+  it('gives the wall back to the old scene, seed and echo when a blend is abandoned (Review Focus 2)', () => {
+    const d = new Director(SWARMS, 1, true);
+    const start = d.update(input())!;
+    blendIn(d);
+    const back = d.update(input({ time: 6, bar: 3, blendEvent: 'blend-abandoned' }))!;
+    expect(back.event).toBe('blend-abandoned');
+    expect(back.sceneId).toBe(start.sceneId);
+    expect(back.seed).toBe(start.seed);
+    expect(back.echo).toBe(start.echo);
+    expect(back.transition).toEqual({ kind: 'blend' });
+    expect(back.colour).toBe('near');
+    // Its 64 bars still count from when it first showed.
+    expect(d.update(input({ time: 300, bar: CONFIG.director.rotateBars, barLine: true }))!.event).toBe('rotate');
+  });
+
+  it('still goes to idle in silence during a blend, and forgets the blend', () => {
+    const d = new Director(SWARMS, 1);
+    d.update(input());
+    blendIn(d);
+    expect(d.update(input({ time: 7, bar: 3, idle: true }))!.event).toBe('silence');
+    expect(d.update(input({ time: 8, bar: 3, idle: true, blendEvent: 'blend-taken' }))).toBeNull();
   });
 });

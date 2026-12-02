@@ -14,6 +14,7 @@ export class CharacterModel {
   private secSum = 0;
   private secCount = 0;
   private secKick = false;
+  private secColoured = false; // the hands coloured the sound this second: a filter or bass cut, or two tracks up
   private playingValues: number[] = [];
   private subDominance: number | null = null;
   private run = 0;
@@ -28,7 +29,7 @@ export class CharacterModel {
   private lastKick: number | null = null;
   private quietSince: number | null = null;
 
-  update(t: number, kick: boolean, sub: number, bass: number, rmsDb: number, bpm: number | null) {
+  update(t: number, kick: boolean, sub: number, bass: number, rmsDb: number, bpm: number | null, coloured = false) {
     const s = Math.floor(t);
     if (this.second !== null && s !== this.second) this.closeSecond();
     this.second = s;
@@ -39,6 +40,7 @@ export class CharacterModel {
       this.lastKick = t;
     }
     if (bpm !== null) this.secBpm = bpm;
+    if (coloured) this.secColoured = true;
 
     const gapS = bpm ? (CONFIG.breakdown.bars * 4 * 60) / bpm : CONFIG.breakdown.fallbackS;
     const breakdown = this.lastKick !== null && t - this.lastKick >= gapS;
@@ -70,14 +72,16 @@ export class CharacterModel {
   private closeSecond(): void {
     const value = this.secSum / Math.max(this.secCount, 1);
     const playing = this.secKick;
-    if (playing) {
+    // A second the hands coloured is no evidence of peak: a filter sweep fakes sub-dominance, a bass swap bends it (§5).
+    const evidence = playing && !this.secColoured;
+    if (evidence) {
       this.playingValues.push(value);
       if (this.playingValues.length > CONFIG.peak.windowS) this.playingValues.shift();
       this.subDominance = this.playingValues.reduce((a, b) => a + b, 0) / this.playingValues.length;
     }
     const above = this.subDominance !== null && this.subDominance >= CONFIG.peak.subDominanceDb;
     if (!above) this.run = 0;
-    else if (playing) this.run++;
+    else if (evidence) this.run++;
     // Dark (design §5): median played tempo of the last kick-playing seconds, held through breakdowns and tempo-less stretches.
     if (playing && this.secBpm !== null) {
       this.tempoValues.push(this.secBpm);
@@ -91,11 +95,14 @@ export class CharacterModel {
       }
     }
     if (this.tempo !== null) this.stepDark(this.tempo);
-    const peak = above && this.run >= CONFIG.peak.entryS;
+    // No peak in the set's opening — the window dark learns the opening tempo in (set 2026-11-19: a false peak 3 minutes
+    // into a 123 BPM opening put psychedelic scenes on the wall for four minutes).
+    const peak = above && this.run >= CONFIG.peak.entryS && this.openingValues.length >= CONFIG.dark.openingS;
     this.character = peak ? 'peak' : this.dark ? 'dark' : 'main';
     this.secBpm = null;
     this.secSum = 0;
     this.secCount = 0;
     this.secKick = false;
+    this.secColoured = false;
   }
 }

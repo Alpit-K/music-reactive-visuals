@@ -416,6 +416,96 @@ The 60 s window let one 30 s misread drop dark for 45 s. The engine's own replay
 - **Fault: reads 92 (2/3 of 138) and once 69 (half) for spells in the first 8 minutes and at minutes 15 and 18**, where the beat is weak — and the 2 s rule for leaving a tempo then holds the wrong one.
 - **Fault: the beat sits ~70 ms early in minutes 48–53.** There the sub-bass swells for half a beat before each kick (a rumble), and the beat's position locks to the swell; kicks land 2–3 sixteenths after it.
 
+## 13. Reading FLX4 MIDI beside rekordbox (2026-11-19)
+
+**Run.** rekordbox 7.2.16, FLX4, macOS 27.0, a track playing on deck 1. `uv run probes/midi_probe.py` (mido 1.3.3, python-rtmidi 1.5.8; read-only, never opens an output) listened to `DDJ-FLX4` through CoreMIDI while the user worked the controls in a set order.
+
+| Check | Result |
+|---|---|
+| Probe started after rekordbox | Every control heard; rekordbox, sound, headphone cue and the controller's lights unchanged by the user's account |
+| Probe started first, rekordbox quit and relaunched | rekordbox found the FLX4 as usual; the probe saw their start-up exchange (two Pioneer sysex messages) and went on hearing faders, load and play |
+
+**Verdict: pass.** macOS does not give rekordbox the controller exclusively, in either order. Phase 2 can read the FLX4.
+
+**Web MIDI in Chrome** (headless, `probes/fake_flx4.py` as a virtual source, same day): `requestMIDIAccess()` is refused without a grant; a `midi` content-settings exception in the profile is refused too, a **`midi_sysex`** one allows plain MIDI. A test page then got every message and the disconnect. On the built wall, 3 of 5 runs logged every message; one logged none and reported nothing, one (on a profile reused from a killed Chrome) logged `midi-unavailable` — **unexplained**; watch `midi.jsonl` at the first set with hands.
+
+**What it sends** (matched by the order the user moved each control; channels as mido counts them, 0 = MIDI channel 1). Faders and knobs send a pair — CC *n* then CC *n*+32 — for 14-bit precision; CC *n* alone gives 0–127.
+
+| Control | Message |
+|---|---|
+| Channel fader, deck 1 / 2 | ch 0 / 1, CC 19 |
+| Crossfader | ch 6, CC 31 |
+| Deck 1 EQ high / mid / low | ch 0, CC 7 / 11 / 15 |
+| Deck 1 filter (CFX) | ch 6, CC 23 |
+| Play / cue, deck 1 / 2 | ch 0 / 1, note 11 / 12 (velocity 127 pressed, 0 released) |
+| Browse knob | ch 6, CC 64 (1 one way, 127 the other) |
+| Load deck 1 / 2 | ch 6, note 70 / 71 |
+| Deck 1 tempo fader | ch 0, CC 0 |
+
+**Limits.** Play and cue are presses, not state — "deck playing" must be tracked from them, and rekordbox can change it without a press (a load stops a deck). The tempo fader's position is not the played tempo: its range is a rekordbox setting and sync overrides it. Deck 2's EQs and filter were not moved, so their numbers are unconfirmed; a few messages (pads around a rekordbox quit, ch 5 CC 80/100 and ch 6 note 109 after relaunch) were not identified.
+
+## 14. Ableton Link with the FLX4: safety and bar line (2026-11-19)
+
+**Run.** rekordbox 7.2.16, FLX4, one Spotify track on deck 2 (128 BPM), `uv run probes/link_probe.py` (aalink 0.2.3), which prints every Link beat with bar 1 marked (quantum 4) and logs `logs/link-probe-<time>.jsonl`. It never sets the tempo once running. **The first run is void:** two self-test probes started with `&` were still in the session at 100 (a background job in a non-interactive shell ignores SIGINT).
+
+| Check | Result |
+|---|---|
+| Probe alone at `--tempo 100` (`peers=0`), then rekordbox's top LINK on, then deck 2's LINK | **Deck 2 jumped from 128 to 100.** A peer that is first in the session sets its tempo, and a deck takes the session tempo when its LINK is pressed — no tempo write needed |
+| Top LINK off and on again, deck 2's LINK on, no probe | Deck 2 went to **100** again: rekordbox kept the last session tempo, not its 120 default (§4) |
+| Deck 2 linked, FLX4 tempo fader moved | rekordbox refuses: *"Invalid operation. TEMPO slider cannot be operated with the hardware on decks with Ableton Link enabled."* The controller cannot set a linked deck's tempo |
+| Probe joined second (rekordbox's deck already linked) | `peers=1`, tempo 100.00, deck unchanged — the safe order of §4 run 2, again |
+| Link's bar 1 against the red downbeat lines on rekordbox's waveform | **On the downbeat**, a fraction of a beat early on the first track (by eye); on a second, bass-heavy track the user heard it land exactly on the beat. 127 beats over 75 s, 600.1 ms apart, bars in order — locked, no drift |
+| Deck paused | The probe's beats run on. Link is a shared clock, not a transport |
+
+**What it means for V3** (Phase 3):
+
+- **Bars are true.** Link's phase 0 sits on the beat-grid downbeat, so Link would fix the clock's guessed bar lines (design §5). Any lead is too small to see on a track with a clear kick; measure it from the audio before relying on it to the millisecond.
+- **dj-vj must never be first in a Link session.** Reading only is not enough: its first-joined tempo becomes the session tempo, and the next deck LINK pressed retimes that track. It may join only once rekordbox has a deck linked — a precondition dj-vj cannot see from inside Link (enabling Link is how it looks for peers, and an empty look opens a session).
+- **Link costs the DJ the tempo fader.** Exact tempo and bars come only from a linked deck, and a linked deck's tempo cannot be ridden from the FLX4, and jumps to the session tempo when linked. That breaks "every controller function behaves exactly as without dj-vj" unless the user chooses to mix that way — **a decision for the user before Phase 3 is built**.
+- **Play state comes from elsewhere** — the FLX4's play presses (§13) or the audio, not Link.
+
+## 15. First set with the hands (2026-11-19)
+
+**Run.** 17 minutes on the wall (session `20261119-190515`), rekordbox 7.2.16 and the FLX4; the user commented live. `midi.jsonl` held the whole set — 21,020 messages, 0:17 to 17:01 — so the headless run that logged none (§13) did not recur. Frames held 16.7 ms mean, none over 20 ms, blends included.
+
+| Seen | Evidence | Done |
+|---|---|---|
+| "First blend was terrible", "way too long", "mush", wrong scenes | Both faders full for minutes; the old track taken out on its EQs and filter; faders split the dots evenly for 2:11 and 4:12 | Blends by sound left, growing only (design §5 *Hands*) |
+| Scene changed three times in 3 s | Six fader chops on the incoming deck, 12:36–12:47 | A fader holds a bar to start or abandon a blend |
+| Psychedelic scenes 3:08–7:05 of a 123 BPM opening | A false peak at 3:04; the blend at 3:41 then picked from peak, the director's pool while its change back waited out `minStayS` | No peak in the opening; a blend picks from the music's pool |
+| Ambient over techno "working decent" | Both decks full and flat — an even blend | Kept: grows past the minority as the techno is EQ'd out |
+
+**The user's mix** (all four blends): the incoming deck prepared with its bass out and mids and highs down, its fader up in ~6 s; a bass swap (in 1, 3); the old deck's mids, highs and filter taken out over a minute or more; its fader down last, up to 85 s after the swap. Fader chops and 2–4 s bass or filter flicks on the playing deck are common.
+
+**Confirmed from the log:** deck 2's EQs are CC 7 / 11 / 15 on channel 1 and its filter CC 24 on channel 6 (each moved opposite deck 1's in blends); the filter's clockwise side is the high-pass ("barely playing" at 101 of 127). All six hand drops were real returns (design §5 *Hands*). **Not identified:** ~10 pad and button messages (channels 4, 5, 7, 9) — the effects need the pad probe at the decks.
+
+## 16. The second hearing and build-ups on the user's own set (2026-11-19 set, analysed 2026-12-02)
+
+**Run.** The 1 h 42 min set straight after §15's fixes (session `20261119-193742`, 19:37–21:19, 123 → 140 BPM): `features.jsonl`, `hops.jsonl`, `midi.jsonl` and `frames.jsonl` all whole. The clock's tempo is the wall's own (`frames.jsonl`); its kicks and breakdowns are a replay of the logged bands through `Analysis` (the replay's clock matches the live one within 1% in 96.5% of seconds — the bands are logged rounded). The second hearing is `e` in `features.jsonl`. Seconds counted only while playing (not idle, louder than −60 dB): 6,017. No labelled beats: the score is self-consistency, as in §12.
+
+| Measure | Kick detector and clock | Second hearing |
+|---|---|---|
+| Seconds with a tempo within 2% of its ±30 s median | 90.7% | 95.3% |
+| The same, the hearing holding its last tempo while kick presence < 0.2 or confidence < 0.1 | — | 99.2% |
+| Three-minute slots (34): range of tempo read | within 2 BPM in 3; dips 5+ BPM under its median, to 116–122, in 20 | within 2 BPM in 23 |
+| The two agree within 2% | 82.3% of seconds | |
+| Kicks within 12% of a beat of the hearing's beat | 55% of 11,031 | 52% of 10,731 |
+| Kicks heard inside the 20 breakdowns of 8 s or more (340 s) | 0 (by definition) | 9 |
+| Kick minus the hearing's beat, median per 6 minutes | −22 to +39 ms | −28 to +26 ms |
+
+- **Tempo is the gain again.** Locked, the hearing reads the tempos the user mixes at, slot after slot: 125, 126, 128.5, 130, 131, 136, 137.4, 138, 139, 140. The clock wanders under them by up to 23 BPM — the 115–150 fold in fills and breakdowns.
+- **Its faults: 255 s off its ±90 s median by more than 3%**, in 16 spells: a **3/4** misread (96.5 for 128.5, 43 s across 17:06–19:32, new), 0.82×, and 1.13–1.30× spikes (146–170) — 5 of the 16 inside breakdowns. Only one 2/3 spell (93.6 for 140, 4 s at 89:06), the fault that cost most on Amotik (§12); the ~70 ms early beat in rumble did not recur.
+- **22:20–27:00 is beat-weak for both** — a blend at 23:19–24:04, then 3 minutes in which the hearing's confidence sits at 0.02–0.24 and kick presence at 0, its tempo wandering 118–170 while the clock reads 118–124. Neither can be trusted there; the hearing at least knows it.
+- **The hold** (keep the last tempo while kick presence < 0.2 or confidence < 0.1) removes most of the rest: 42 s off instead of 255. **It was set on this set** — check it on the two downloaded sets (§12) before relying on it.
+- **The closing track (99:35 on) reads 103.4** with low confidence (0.15); the clock reads 121–125. Which is right is unknown; the user does not remember the track (2026-12-02).
+
+**Build-ups.** For each of the 20 breakdowns of 8 s or more (the flag, i.e. from 4 bars after the last kick, to the drop), the last 8 s against the first 8 s: loudness, the hop levels of low (30–150 Hz), mid (150–2500) and high (2500–12000) bands, and their onset strength.
+
+- Loudness rose 2 dB or more in **1 of 20**; the high band in **5** (+2.0 to +8.9 dB); high onsets clearly (+0.4 or more) in **2**. **Any of these: 5 of 20** — no more than the earlier set's 6 of 13. Most breakdowns end as flat as they began.
+- The low band often rises sharply (+11 to +29 dB in 6) — the bass returning before the kick, by hand or in the track — but only in the last seconds, too late to build on.
+- **4 of the 20 ended in a hand drop** (design §5 *Hands*), which the hands already read.
+- **Verdict: a build-up detector from the sound alone would miss most of this user's breakdowns.** Tension by time out (design §5 *Motion features*) and by hand stays the build.
+
 ## Starting configuration for V1
 
 From `spike/logs/capture-20261001074825.config.json` and the `analyse.py` defaults (design §5):

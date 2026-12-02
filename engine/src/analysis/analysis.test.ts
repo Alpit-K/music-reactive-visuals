@@ -30,4 +30,19 @@ describe('Analysis', () => {
     }
     expect(last.idle).toBe(false);
   });
+
+  it('runs as V1 without the hands: messages it does not read change nothing', () => {
+    const plain = new Analysis();
+    const withPlay = new Analysis();
+    const wave = new Float32Array(2048).fill(0.1);
+    for (let i = 0; i < 20 * 60; i++) {
+      const t = i / 60;
+      const spec = subSpectrum(-60 + 40 * Math.exp(-(t % (60 / 128)) / 0.25));
+      const a = plain.frame(t, spec, wave, 44100);
+      // Deck 1's play button, every second: logged on the wall, read by nothing.
+      const b = withPlay.frame(t, spec, wave, 44100, i % 60 === 0 ? [{ t, data: [0x90, 11, 127] }] : []);
+      expect(a.hands).toBeNull();
+      expect({ ...b, hands: null }).toEqual(a);
+    }
+  });
 });

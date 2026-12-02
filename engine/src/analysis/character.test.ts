@@ -1,14 +1,24 @@
 import { describe, expect, it } from 'vitest';
+import { CONFIG } from '../config';
 import { CharacterModel } from './character';
 
 const SUB_FOR = (db: number) => 10 ** (db / 20); // with bass = 1, sub/bass in dB = db
 
+/** The set's opening (CONFIG.dark.openingS kick-playing seconds at `bpm`), before which there is no peak. Coloured by the
+ *  hands, so none of it is evidence of peak and the peak tests' timings start from its end. Returns the seconds driven. */
+function open(m: CharacterModel, bpm = 128): number {
+  const n = CONFIG.dark.openingS;
+  for (let f = 0; f < n * 60; f++) m.update(f / 60, f % 60 === 0, 1, 1, -20, bpm, true);
+  return n;
+}
+
 /**
- * Drive the model with one value per second (60 frames each). `db[i]` is the sub-over-bass for
+ * Drive the model, past the set's opening, with one value per second (60 frames each). `db[i]` is the sub-over-bass for
  * second i; `playing[i]` puts one kick at the start of that second. Returns the character per second.
  */
 function perSecond(db: number[], playing: boolean[]): string[] {
   const m = new CharacterModel();
+  const t0 = open(m);
   const out: string[] = [];
   // A second is classified when it closes, i.e. on the next second's first frame: drive one extra
   // second and read each frame's result one second late, so out[s] is the verdict on second s.
@@ -16,7 +26,7 @@ function perSecond(db: number[], playing: boolean[]): string[] {
     const i = Math.min(s, db.length - 1);
     let c = 'main';
     for (let f = 0; f < 60; f++) {
-      c = m.update(s + f / 60, playing[i] && f === 0, SUB_FOR(db[i]), 1, -20, 128).character;
+      c = m.update(t0 + s + f / 60, playing[i] && f === 0, SUB_FOR(db[i]), 1, -20, 128).character;
       if (f === 0 && s > 0) out.push(c);
     }
   }
@@ -41,6 +51,18 @@ describe('CharacterModel — peak', () => {
     const out = perSecond(db, playing);
     expect(out.slice(0, 99).every((c) => c === 'main')).toBe(true);
     expect(out[99]).toBe('peak');
+  });
+
+  it('shows no peak in the set\'s opening (set 2026-11-19: peak 3 minutes into a 123 BPM opening)', () => {
+    const m = new CharacterModel();
+    let c = 'main';
+    for (let f = 0; f < CONFIG.dark.openingS * 60; f++) {
+      c = m.update(f / 60, f % 60 === 0, SUB_FOR(5), 1, -20, 128).character;
+      expect(c).toBe('main');
+    }
+    // The opening known, the same evidence brings peak at once: it held well over entryS.
+    for (let f = 0; f < 2 * 60; f++) c = m.update(CONFIG.dark.openingS + f / 60, f % 60 === 0, SUB_FOR(5), 1, -20, 128).character;
+    expect(c).toBe('peak');
   });
 });
 
@@ -172,7 +194,24 @@ describe('CharacterModel — dark', () => {
   });
 
   it('lets peak outrank dark', () => {
-    const out = tempoPerSecond(fill(200, 138), undefined, 5);
-    expect(out.slice(59).every((c) => c === 'peak')).toBe(true);
+    const m = new CharacterModel();
+    const t0 = open(m, 138);
+    const out: string[] = [];
+    for (let f = 0; f < 200 * 60; f++) {
+      const c = m.update(t0 + f / 60, f % 60 === 0, SUB_FOR(5), 1, -20, 138).character;
+      if (f % 60 === 59) out.push(c);
+    }
+    expect(out[30]).toBe('dark');
+    expect(out.slice(60).every((c) => c === 'peak')).toBe(true);
+  });
+});
+
+describe('CharacterModel — hands', () => {
+  it('feeds no sub-dominance from seconds the hands colour', () => {
+    const m = new CharacterModel();
+    let r = m.update(0, false, 1, 1, -20, 128, true);
+    for (let f = 1; f < 120 * 60; f++) r = m.update(f / 60, f % 60 === 0, SUB_FOR(5), 1, -20, 128, true);
+    expect(r.subDominanceDb).toBeNull();
+    expect(r.character).toBe('main');
   });
 });

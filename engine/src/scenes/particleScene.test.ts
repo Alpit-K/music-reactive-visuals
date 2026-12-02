@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BUILD_STYLES } from './lifeCycle';
-import { ARRANGEMENTS, choices, FILLS_GLSL, FILLS_SCREEN, layout, PATHS, SHAPES } from './particleScene';
+import { ARRANGEMENTS, blendedBack, choices, FILLS_GLSL, FILLS_SCREEN, layout, SHAPES } from './particleScene';
 import { loadShaderScenes } from './registry';
 
 describe('swarm forms for curation', () => {
@@ -54,16 +54,26 @@ describe('choices per showing', () => {
     expect(choices(123.5)).toEqual(choices(123.5));
   });
 
-  it('reach every arrangement, dance path and build style across seeds', () => {
-    const seen = { arrangement: new Set(), path: new Set(), build: new Set() };
+  it('reach every arrangement and build style across seeds', () => {
+    const seen = { arrangement: new Set(), build: new Set() };
     for (let s = 0; s < 1000; s++) {
       const c = choices(s + 0.5);
       seen.arrangement.add(c.arrangement);
-      seen.path.add(c.path);
       seen.build.add(c.build);
     }
     expect(seen.arrangement.size).toBe(ARRANGEMENTS.length);
-    expect(seen.path.size).toBe(PATHS.length);
     expect(seen.build.size).toBe(BUILD_STYLES.length);
+  });
+});
+
+describe('an abandoned blend (design §5 Hands)', () => {
+  it('gets back the very showing it left — palette, picks and life cycle — not a fresh one of the same seed', () => {
+    const sw = {} as Parameters<typeof blendedBack>[1];
+    const before = { sw, seed: 7, pal: [1, 2, 3] } as unknown as Parameters<typeof blendedBack>[0] & object;
+    const incoming = { sw: {} as typeof sw, seed: 9, pal: [4, 5, 6], blendOf: before } as unknown as typeof before;
+    expect(blendedBack(incoming, sw, 7)).toBe(before);
+    expect(blendedBack(incoming, sw, 8)).toBeNull();
+    expect(blendedBack(incoming, {} as typeof sw, 7)).toBeNull();
+    expect(blendedBack(undefined, sw, 7)).toBeNull();
   });
 });

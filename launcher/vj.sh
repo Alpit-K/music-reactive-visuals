@@ -63,6 +63,10 @@ p = json.load(open(path)) if os.path.exists(path) else {}
 p.setdefault("browser", {})["show_fullscreen_toolbar"] = False
 mic = p.setdefault("profile", {}).setdefault("content_settings", {}).setdefault("exceptions", {}).setdefault("media_stream_mic", {})
 mic[f"http://localhost:{port},*"] = {"setting": 1}
+# The FLX4, read-only (design §5 Hands). Chrome keeps the Web MIDI grant under midi_sysex even for plain MIDI: a "midi"
+# exception was refused in a headless test, 2026-11-19.
+midi = p["profile"]["content_settings"]["exceptions"].setdefault("midi_sysex", {})
+midi[f"http://localhost:{port},*"] = {"setting": 1}
 json.dump(p, open(path, "w"))
 EOF
 launch_chrome() {

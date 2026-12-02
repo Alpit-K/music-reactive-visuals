@@ -1,8 +1,13 @@
 import { Analysis } from './analysis/analysis';
+import { burstShare } from './analysis/hands';
+import type { MidiMessage } from './audio/midi';
+import { handsLine } from './overlay';
 import { openBlackHole } from './audio/capture';
 import { Ears } from './audio/ears';
 import { CONFIG } from './config';
 import { Compositor } from './render/compositor';
+import { EFFECTS, effectOn } from './scenes/effects';
+import { neverWith } from './scenes/particleScene';
 import { poolsOf } from './scenes/pools';
 import { loadShaderScenes } from './scenes/registry';
 import { ECHO_STYLES, MORPH_STYLES, SILENT, type Echo, type Features, type Pool, type Scene, type Transition } from './scenes/types';
@@ -29,10 +34,9 @@ async function fromFile(file: File) {
 async function run(audio: { ctx: AudioContext; source: AudioNode; analyser: AnalyserNode }) {
   const ears = new Ears(audio.ctx);
   void ears.listen(audio.source);
-  $('pick').remove();
   const gl = ($('wall') as HTMLCanvasElement).getContext('webgl2', { antialias: false, alpha: false })!;
   const errors: string[] = [];
-  const compositor = new Compositor(gl, (id, err) => errors.push(`${id}: ${err}`));
+  const compositor = new Compositor(gl, (id, err) => errors.push(`ERROR ${id}: ${err}`));
   // ?selected=1 lists only what the wall can show, for reviewing the current selection.
   const selected = new URLSearchParams(location.search).has('selected');
   // ?only=<text> narrows the list to scenes whose id contains it, e.g. ?selected=1&only=particles; commas for several.
@@ -68,6 +72,35 @@ async function run(audio: { ctx: AudioContext; source: AudioNode; analyser: Anal
   // k fakes a breakdown and its drop, so each scene's life cycle shows without waiting for one in the music: the kick
   // stops (out from then on) until k again, which is the drop if the kick was out 4 bars.
   const sim = { outAt: null as number | null, back: null as number | null, dropAt: -Infinity, size: 0 };
+  // n fakes a blend into the next scene, N abandons it, h cuts the bass and snaps it back (design §5 *Hands*) — as FLX4
+  // messages through the real hands model, so the page shows what the wall would: the new fader up (a bar later, the
+  // minority), the old deck's bass and mids out (it grows), the old filter wound up (a bar later, the handover).
+  const fake: { due: number; data: [number, number, number] }[] = [];
+  const send = (t: number, ch: number, cc: number, v: number) => {
+    fake.push({ due: t, data: [0xb0 + ch, cc, v] });
+    fake.sort((a, b) => a.due - b.due);
+  };
+  // From the deck that is up (deck 1 before any) to the other one.
+  const upDeck = () => ((features.hands?.decks[1].fader ?? 0) > CONFIG.hands.upAt && !((features.hands?.decks[0].fader ?? 0) > CONFIG.hands.upAt) ? 1 : 0);
+  let old = 0;
+  const blendSteps = [
+    (t: number) => {
+      old = upDeck();
+      send(t, old, 19, 127);
+      for (const cc of [7, 11, 15]) send(t, 1 - old, cc, 64); // the new deck's EQ and filter flat
+      send(t, 6, 23 + 1 - old, 64);
+      send(t, 1 - old, 19, 0);
+      send(t + 0.05, 1 - old, 19, 127);                        // both decks alike: the minority
+    },
+    (t: number) => { send(t, old, 15, 0); send(t, old, 11, 20); }, // the old bass out, its mids down: three quarters of the sound new
+    (t: number) => {
+      send(t, 6, 23 + old, 110);                               // the old deck all but gone: the handover a bar on
+      send(t + 4 * (240 / (features.bpm ?? 128)), old, 19, 0); // its fader down well after, so the next n starts from the new deck
+    },
+  ];
+  let blendStep = 0;
+  let cutting = false;
+  let cutDeck = 0;
 
   // ?pair=<a>,<b>: the two scenes take turns every 16 bars, each change a morph as on the wall — to judge how one
   // scene flows into another (design §6).
@@ -88,6 +121,9 @@ async function run(audio: { ctx: AudioContext; source: AudioNode; analyser: Anal
   const offEdits = new Map<string, boolean>();
   const poolsNow = (id: string) => poolEdits.get(sceneOf(id)) ?? new Set(poolsOf(sceneOf(id)));
   const offNow = (s: Scene) => offEdits.get(s.id) ?? !s.enabled;
+  // Effects marked never per swarm (Shift with an effect's key), as the files have them at the start.
+  const neverText = (id: string) => [...(neverWith(id) ?? [])].sort().join(', ');
+  const neverAtStart = new Map(list.filter((s) => neverWith(s.id)).map((s) => [sceneOf(s.id), neverText(s.id)]));
   const changes = () => {
     const lines: string[] = [];
     for (const [id, set] of poolEdits) {
@@ -95,6 +131,9 @@ async function run(audio: { ctx: AudioContext; source: AudioNode; analyser: Anal
       if (now !== ([...poolsOf(id)].sort().join(', ') || 'none')) lines.push(`${id}: ${now}`);
     }
     for (const s of list) if (offEdits.has(s.id) && offEdits.get(s.id) !== !s.enabled) lines.push(`${s.id}: ${offNow(s) ? 'off' : 'on'}`);
+    for (const [id, was] of neverAtStart) if (neverText(id) !== was) lines.push(`${id}: never ${neverText(id) || 'none'}`);
+    const fxOff = EFFECTS.filter((e) => !effectOn[e.id]).map((e) => e.name);
+    if (fxOff.length) lines.push(`effects off: ${fxOff.join(', ')}`);
     return lines;
   };
   let note = '';
@@ -111,6 +150,16 @@ async function run(audio: { ctx: AudioContext; source: AudioNode; analyser: Anal
       poolEdits.set(sceneOf(list[i].id), set);
       return;
     }
+    // 2–0 switch an effect laid over the swarms off and on everywhere (scenes/effects.ts), to judge a form with and
+    // without it; with Shift, mark it never for this swarm (all its forms) and back. By key position, not character:
+    // Shift turns 2 into " or @.
+    const effect = EFFECTS.find((x) => e.code === `Digit${x.key}`);
+    if (effect) {
+      const never = neverWith(list[i].id);
+      if (!e.shiftKey) effectOn[effect.id] = !effectOn[effect.id];
+      else if (never && !never.delete(effect.id)) never.add(effect.id);
+      return;
+    }
     if (e.key === 'x') {
       offEdits.set(list[i].id, !offNow(list[i]));
       return;
@@ -122,10 +171,26 @@ async function run(audio: { ctx: AudioContext; source: AudioNode; analyser: Anal
         const outBars = (t - sim.outAt) / (240 / (features.bpm ?? CONFIG.motion.fallbackBpm));
         if (outBars >= CONFIG.motion.burstGapBars) {
           sim.dropAt = t;
-          sim.size = Math.min(1, (outBars - CONFIG.motion.burstGapBars) / (CONFIG.motion.dropFullBars - CONFIG.motion.burstGapBars));
+          sim.size = burstShare(outBars);
         }
         sim.outAt = null;
         sim.back = t;
+      }
+      return;
+    }
+    if (e.key === 'n' || e.key === 'N' || e.key === 'h') {
+      const t = (performance.now() - t0) / 1000;
+      if (e.key === 'n') {
+        blendSteps[blendStep](t);
+        blendStep = (blendStep + 1) % blendSteps.length;
+      } else if (e.key === 'N') {
+        send(t, 1 - old, 19, 0);
+        blendStep = 0;
+      } else {
+        if (!cutting) cutDeck = upDeck();
+        if (features.hands?.decks[cutDeck].fader == null) send(t, cutDeck, 19, 127);
+        send(t, cutDeck, 15, cutting ? 64 : 0);
+        cutting = !cutting;
       }
       return;
     }
@@ -158,7 +223,12 @@ async function run(audio: { ctx: AudioContext; source: AudioNode; analyser: Anal
     const t = (now - t0) / 1000;
     audio.analyser.getFloatFrequencyData(freq);
     audio.analyser.getFloatTimeDomainData(wave);
-    features = analysis.frame(t, freq, wave, audio.ctx.sampleRate);
+    const midi: MidiMessage[] = [];
+    while (fake.length && fake[0].due <= t) midi.push({ t, data: fake.shift()!.data });
+    features = analysis.frame(t, freq, wave, audio.ctx.sampleRate, midi);
+    if (features.blendEvent === 'blend-start') compositor.show(list[(i + 1) % list.length], seed, 1, t, 'near', { kind: 'blend' });
+    else if (features.blendEvent === 'blend-taken') i = (i + 1) % list.length;
+    else if (features.blendEvent === 'blend-abandoned') compositor.show(list[i], seed, 1, t, 'near', { kind: 'blend' });
     // The faked breakdown overrides the kick; its drop is one kick, then the music's own kicks again.
     const faked = sim.outAt !== null || (sim.back !== null && t - sim.back < 0.05);
     if (faked) {
@@ -191,7 +261,9 @@ async function run(audio: { ctx: AudioContext; source: AudioNode; analyser: Anal
       `bpm ${features.bpm?.toFixed(1) ?? '—'} (second hearing ${ears.read()?.bpm?.toFixed(1) ?? '—'})  ${features.character}${features.breakdown ? ' BREAKDOWN' : ''}${features.interlude ? ' INTERLUDE' : ''}${compositor.damped ? '  FLASH-DAMPED' : ''}`,
       s.describe?.() ?? '',
       `← → step (t: ${wayName(WAYS[way])})   e echo: ${echo}   k ${sim.outAt === null ? 'breakdown' : `drop (kick out ${(t - sim.outAt).toFixed(0)} s)`}   m d p b i main/dark/peak/breakdown/interlude   x on/off   f fullscreen`,
-      `c copy changes (${changes().length})${note ? `  — ${note}` : ''}`,
+      `n blend (step ${blendStep + 1} of ${blendSteps.length})   N abandon   h ${cutting ? 'snap the bass back' : 'cut the bass'}   c copy changes (${changes().length})${note ? `  — ${note}` : ''}`,
+      EFFECTS.map((x) => `${x.key} ${x.name}${effectOn[x.id] ? '' : ' OFF'}${neverWith(s.id)?.has(x.id) ? ' NEVER HERE' : ''}`).join('   ') + '   (Shift: never with this scene)',
+      ...(features.hands ? [handsLine(features.hands)] : []),
       ...errors.slice(-3),
     ].join('\n');
     requestAnimationFrame(frame);
@@ -199,8 +271,15 @@ async function run(audio: { ctx: AudioContext; source: AudioNode; analyser: Anal
   requestAnimationFrame(frame);
 }
 
-$('live').addEventListener('click', async () => run(await openBlackHole()));
+// The picker goes at the first choice, not once the audio is open: a long set takes seconds to decode, and pressing
+// Live meanwhile started a second, silent run on top (2026-12-01 — the scene only drifted).
+$('live').addEventListener('click', async () => {
+  $('pick').remove();
+  run(await openBlackHole());
+});
 $('file').addEventListener('change', async (e) => {
   const f = (e.target as HTMLInputElement).files?.[0];
-  if (f) run(await fromFile(f));
+  if (!f) return;
+  $('pick').remove();
+  run(await fromFile(f));
 });

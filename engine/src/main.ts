@@ -11,6 +11,7 @@ import { loadShaderScenes } from './scenes/registry';
 import { SILENT, type Features, type Scene } from './scenes/types';
 import { loadCarry, saveCarry } from './session/carry';
 import { Ears, type EarsReading } from './audio/ears';
+import { openMidi, type MidiMessage } from './audio/midi';
 import { LogSink } from './session/logSink';
 import { sessionId } from './session/session';
 
@@ -25,7 +26,9 @@ const frameLog = new LogSink(session, 'frames');
 const featureLog = new LogSink(session, 'features');
 // The second hearing's hops, a row a second (audio/ears.ts): what replays the beat tracker on a set afterwards.
 const hopLog = new LogSink(session, 'hops');
-setInterval(() => [sceneLog, frameLog, featureLog, hopLog].forEach((s) => void s.flush()), 5000);
+// Every FLX4 message, raw, with session time (design §5 *Hands*): what replays the hands on a set afterwards.
+const midiLog = new LogSink(session, 'midi');
+setInterval(() => [sceneLog, frameLog, featureLog, hopLog, midiLog].forEach((s) => void s.flush()), 5000);
 
 const t0 = performance.now();
 const nowS = () => (performance.now() - t0) / 1000;
@@ -42,7 +45,7 @@ async function start() {
   let running = true;
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false })!;
   let director: Director | null = null;
-  let input: DirectorInput = { time: 0, bar: 0, barLine: false, bpm: null, character: 'main', breakdown: false, idle: true, interlude: false };
+  let input: DirectorInput = { time: 0, bar: 0, barLine: false, bpm: null, character: 'main', breakdown: false, idle: true, interlude: false, blendEvent: null };
   const scenes = new Map<string, Scene>();
 
   const onSceneError = (id: string, err: unknown) => {
@@ -100,11 +103,22 @@ async function start() {
     }
   }
   await tryAudio();
+  // The FLX4, read-only. Without it — none plugged in, or Web MIDI refused — the wall runs on the sound alone.
+  let midiQueue: MidiMessage[] = [];
+  let midiLost = false;
+  void openMidi(CONFIG.hands.device, nowS, (m) => {
+    midiQueue.push(m);
+    midiLog.push({ t: +m.t.toFixed(4), d: m.data });
+  }, (on) => {
+    if (on) return;
+    midiLost = true;
+    midiLog.push({ t: +nowS().toFixed(4), event: 'midi-lost' });
+  }).then((ok) => ok || sceneLog.push({ time: nowS(), event: 'midi-unavailable' }));
 
   let overlayOn = false;
   window.addEventListener('keydown', (e) => {
     if (e.key === 'q') {
-      void Promise.all([sceneLog, frameLog, featureLog, hopLog].map((s) => s.flush())).then(() => fetch('/quit', { method: 'POST' }));
+      void Promise.all([sceneLog, frameLog, featureLog, hopLog, midiLog].map((s) => s.flush())).then(() => fetch('/quit', { method: 'POST' }));
       gl.clearColor(0, 0, 0, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
       running = false;
@@ -125,7 +139,9 @@ async function start() {
     if (capture) {
       capture.analyser.getFloatFrequencyData(freq);
       capture.analyser.getFloatTimeDomainData(wave);
-      features = analysis.frame(t, freq, wave, capture.ctx.sampleRate);
+      features = analysis.frame(t, freq, wave, capture.ctx.sampleRate, midiQueue, midiLost);
+      midiQueue = [];
+      midiLost = false;
       if (features.rmsDb > CONFIG.idle.db) guard.lastAudioS = t;
       heard = ears?.read() ?? null;
       // e: the second hearing at this frame — tempo, beat, confidence, share of beats with a kick, kicks since the last frame.
@@ -139,7 +155,7 @@ async function start() {
     }
     $('note').textContent = showNoAudioNote(t, guard) ? 'No audio from BlackHole — is PC MASTER OUT on?' : '';
 
-    input = { time: t, bar: features.bar, barLine: features.barLine, bpm: features.bpm, character: features.character, breakdown: features.breakdown, idle: features.idle, interlude: features.interlude };
+    input = { time: t, bar: features.bar, barLine: features.barLine, bpm: features.bpm, character: features.character, breakdown: features.breakdown, idle: features.idle, interlude: features.interlude, blendEvent: features.blendEvent };
     const dec = director?.update(input);
     if (dec) apply(dec);
 
