@@ -36,6 +36,7 @@ export interface DirectorInput {
   idle: boolean;
   interlude: boolean;
   blendEvent: BlendEvent | null; // the FLX4's faders (design §5 *Hands*); null without one — required, so the wall cannot forget to pass it
+  arming: boolean;               // a fader just rose: a blend may start within the bar (HandsReading.rising); false without an FLX4
 }
 
 /** Chooses which scene is shown and when (design §6). Pure: same seed and inputs → same decisions. */
@@ -44,7 +45,8 @@ export class Director {
   private active: Pool | null = null;
   private seed = 0;
   private sceneBar = 0;
-  private sceneTime = 0;
+  private changedAt = -Infinity; // the last change on screen, which an abandoned blend's restored counts do not undo
+  private activeSince = 0;       // when the pool showing became the one showing
   private beforeBreakdown: { id: string; seed: number; bar: number } | null = null;
   private breakdownSince: number | null = null; // when the breakdown flag went up, while it is up
   private lastDrop = -Infinity;
@@ -58,7 +60,7 @@ export class Director {
   private echoRand: () => number; // its own stream too: echo on or off leaves the scene and transition picks as they were
   private echo: Echo = 'off';
   // During a blend: what showed before it, to give the wall back if the blend is abandoned.
-  private blendFrom: { id: string; seed: number; echo: Echo; bar: number; time: number } | null = null;
+  private blendFrom: { id: string; seed: number; echo: Echo; bar: number } | null = null;
 
   constructor(private scenes: DirectorScene[], seed: number, private echoOn = false) {
     this.rand = rng(seed);
@@ -85,7 +87,7 @@ export class Director {
       if (i.blendEvent === 'blend-taken') {
         this.blendFrom = null;
         this.sceneBar = i.bar;
-        this.sceneTime = i.time;
+        this.changedAt = i.time;
         return this.mark('track', i);
       }
       if (i.blendEvent === 'blend-abandoned') return this.blendBack(i);
@@ -101,9 +103,14 @@ export class Director {
       const event = this.eventFor(this.active!, want);
       if (event === 'drop') return this.drop(want, i);
       if (event === 'interlude') return this.showFor(want, event, i, CONFIG.director.interlude.crossfadeS);
-      if (event === 'interlude-ends') return this.show(want, event, i, 0); // a hard cut, like the drop
+      if (event === 'interlude-ends') {
+        // Held a while, as the interlude flag can fall within seconds (set 2026-12-04: two lasted 10 and 16 s), and morphed
+        // like the drop: a hard cut read as a scene appearing from nowhere.
+        if (i.time - this.activeSince < CONFIG.director.interlude.minS) return null;
+        return this.show(want, event, i, CONFIG.director.crossfadeBeats.drop);
+      }
       // A character change waits out a breakdown too: the scene holds until the drop (2026-11-12).
-      if (event === 'character' && (i.breakdown || i.time - this.sceneTime < CONFIG.director.minStayS)) return null;
+      if (event === 'character' && (i.breakdown || i.time - this.changedAt < CONFIG.director.minStayS)) return null;
       const immediate = event === 'silence' || event === 'audio-returns' || i.bpm === null;
       if (immediate) return this.show(want, event, i, null);
       if (i.barLine) return this.show(want, event, i, CONFIG.director.crossfadeBeats[event as 'character' | 'breakdown']);
@@ -112,12 +119,15 @@ export class Director {
 
     // No beat to count bars by: an interlude rotates on a timer.
     if (want === 'interlude') {
-      if (i.time - this.sceneTime < CONFIG.director.interlude.rotateS || this.candidates(want).length === 0) return null;
+      if (i.time - this.changedAt < CONFIG.director.interlude.rotateS || this.candidates(want).length === 0) return null;
       return this.showFor(want, 'rotate', i, CONFIG.director.interlude.crossfadeS);
     }
 
-    // No rotation in a breakdown, nor just after its drop: a change seconds after the burst would undo it.
+    // No rotation in a breakdown, nor just after its drop: a change seconds after the burst would undo it. Nor within
+    // minShowS of the last change, nor while a fader rises (set 2026-12-04: a rotation 14 s after a drop, 1.4 s after an
+    // abandoned blend, and three 1–2 s before a blend brought in yet another scene).
     if (i.breakdown || i.bar - this.dropBar < CONFIG.director.afterDropBars) return null;
+    if (i.time - this.changedAt < CONFIG.director.minShowS || i.arming) return null;
     if (i.barLine && i.bar - this.sceneBar >= CONFIG.director.rotateBars) {
       if (this.candidates(want).length === 0) return null;
       return this.show(want, 'rotate', i, CONFIG.director.rotateBeats[want]);
@@ -194,16 +204,14 @@ export class Director {
     return { time: i.time, bar: i.bar, event, sceneId: this.current!, seed: this.seed, level: i.character, crossfadeBeats: 0, crossfadeS: 0, colour: 'near', transition: { kind: 'morph', style: 0 }, echo: this.echo };
   }
 
-  // A rotation or character change between two swarms draws from the whole menu (CONFIG.director.transition); the
-  // breakdown pool and the drop only morph. Never the pick before.
-  private transition(menu: boolean): Transition {
-    const W = CONFIG.director.transition.weights;
+  // A change between two swarms morphs in one of MORPH_STYLES, never the one before. Through nothing and the cut are
+  // the curation page's only (set 2026-12-04: "visuals not morphing but just directly appearing").
+  private transition(): Transition {
     const weights: Record<string, number> = {};
-    MORPH_STYLES.forEach((_, s) => (weights[`morph ${s}`] = W.morph / MORPH_STYLES.length));
-    if (menu) Object.assign(weights, { nothing: W.nothing, cut: W.cut });
+    MORPH_STYLES.forEach((_, s) => (weights[s] = 1));
     const k = pickExcept(weights, this.lastTransition, this.transitionRand());
     this.lastTransition = k;
-    return k === 'nothing' ? { kind: 'nothing' } : k === 'cut' ? { kind: 'cut' } : { kind: 'morph', style: Number(k.split(' ')[1]) };
+    return { kind: 'morph', style: Number(k) };
   }
 
   private isSwarm(id: string | null): boolean {
@@ -213,15 +221,15 @@ export class Director {
   // The incoming track's scene comes from the pool the music wants now: a character change still waiting out minStayS
   // is the old track's (set 2026-11-19: peak had ended, and the blend brought in a peak scene for four minutes).
   private blendIn(want: Pool, i: DirectorInput): Decision | null {
-    const before = { id: this.current!, seed: this.seed, echo: this.echo, bar: this.sceneBar, time: this.sceneTime };
+    const before = { id: this.current!, seed: this.seed, echo: this.echo, bar: this.sceneBar };
     const dec = this.show(want, 'blend', i, null);
     if (!dec) return null;
     this.blendFrom = before;
     return this.held(dec);
   }
 
-  // The scene before the blend comes back as it was — seed, echo and its 64 bars — with the near palette, so the dots
-  // that never left it do not change colour.
+  // The scene before the blend comes back as it was — seed, echo and its 64 bars, though a rotation still waits minShowS
+  // — with the near palette, so the dots that never left it do not change colour.
   private blendBack(i: DirectorInput): Decision | null {
     const prev = this.blendFrom!;
     this.blendFrom = null;
@@ -229,7 +237,6 @@ export class Director {
     if (!dec) return null;
     this.echo = dec.echo = prev.echo;
     this.sceneBar = prev.bar;
-    this.sceneTime = prev.time;
     return this.held(dec);
   }
 
@@ -256,18 +263,19 @@ export class Director {
     const isSwarm = (id: string | null) => this.isSwarm(id);
     let transition: Transition = { kind: 'morph', style: 0 };
     if (beats !== null && beats > 0 && isSwarm(this.current) && isSwarm(pick.id)) {
-      transition = this.transition(event === 'rotate' || event === 'character');
-      beats = transition.kind === 'nothing' ? CONFIG.director.transition.nothingBeats : transition.kind === 'cut' ? 0 : Math.max(beats, CONFIG.director.morphBeats);
+      transition = this.transition();
+      beats = Math.max(beats, CONFIG.director.morphBeats);
     }
     if (f === 'breakdown' && this.active !== 'breakdown' && this.current !== null) this.beforeBreakdown = { id: this.current, seed: this.seed, bar: this.sceneBar };
     // A full-screen shader scene would only lift its whole picture under an echo: swarms only.
     this.echo = this.echoOn && isSwarm(pick.id) ? pickExcept(CONFIG.echo.weights, null, this.echoRand()) : 'off';
     this.current = pick.id;
+    if (f !== this.active) this.activeSince = i.time;
     this.active = f;
     this.seed = seed;
     this.sceneBar = i.bar;
-    this.sceneTime = i.time;
     this.lastShown.set(pick.id, ++this.shown);
+    this.changedAt = i.time;
     const crossfadeS = beats === 0 ? 0 : beats !== null && i.bpm ? (beats * 60) / i.bpm : CONFIG.director.immediateCrossfadeS;
     return { time: i.time, bar: i.bar, event, sceneId: pick.id, seed, level: i.character, crossfadeBeats: beats !== null && i.bpm ? beats : null, crossfadeS, colour: event === 'character' ? 'own' : 'near', transition, echo: this.echo };
   }

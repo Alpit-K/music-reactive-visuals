@@ -71,12 +71,26 @@ describe('Hands', () => {
     expect(events(run([fader(9, 1, 0), fader(10, 1, 64)], until, { sounding: false }))).toEqual([]);
   });
 
-  it('keeps the incoming form a minority while both decks sound alike, however long (set 2026-11-19)', () => {
-    // Both faders full, EQs flat, for two minutes: an even blend, so the new form never passes the minority.
-    const out = run([fader(0, 0, 127), fader(9, 1, 0), fader(10, 1, 127)], 130);
-    expect(events(out)).toEqual(['blend-start']);
-    expect(Math.max(...out.map((r) => r.blend?.share ?? 0))).toBeLessThanOrEqual(H.minority + 1e-9);
-    expect(out[out.length - 1].blend!.share).toBeCloseTo(H.minority, 3);
+  it('keeps the incoming form a minority while both decks sound alike, then hands over maxBlendBars after it was first heard (set 2026-12-04)', () => {
+    // Both faders full, EQs flat: an even blend, so the new form holds the minority until the cap.
+    const start = 10 + H.holdBars * BAR;
+    const cap = start + H.maxBlendBars * BAR;
+    const out = run([fader(0, 0, 127), fader(9, 1, 0), fader(10, 1, 127)], cap + 4);
+    expect(events(out)).toEqual(['blend-start', 'blend-taken']);
+    expect(at(out, cap - 0.1).blend!.share).toBeCloseTo(H.minority, 3);
+    const taken = out.findIndex((r) => r.event === 'blend-taken');
+    expect(taken / FPS).toBeGreaterThan(cap);
+  });
+
+  it('starts the cap only once the new deck is heard: raised with its EQs killed, the blend waits, never abandoned (set 2026-12-04)', () => {
+    // The user's way in: fader up with all three EQs at zero, the EQs up 40 s later. Five blends ended on their first frame.
+    const open = 50;
+    const steps = [fader(0, 0, 127), low(1, 1, 0), mid(1, 1, 0), high(1, 1, 0), fader(9, 1, 0), fader(10, 1, 127), mid(open, 1, 64), high(open, 1, 64)];
+    const out = run(steps, open + H.maxBlendBars * BAR + 4);
+    expect(events(out)).toEqual(['blend-start', 'blend-taken']);
+    expect(at(out, open - 1).blend!.share).toBe(0);
+    const taken = out.findIndex((r) => r.event === 'blend-taken');
+    expect(taken / FPS).toBeGreaterThan(open + H.maxBlendBars * BAR);
   });
 
   it('hands the wall over once the old deck is nearly silent for a bar, its fader still up (set 2026-11-19)', () => {
@@ -91,17 +105,46 @@ describe('Hands', () => {
     expect(out[taken - 1].blend!.share).toBeGreaterThan(1 - 2 * H.settle); // it crosses 1 - settle on the event frame
   });
 
-  it('does not hand over on a bass cut alone, but the new form grows with it and never shrinks back (user, 2026-11-19)', () => {
-    // The old deck's bass out at 20 s: half its sound left against the new deck's whole, so a third of the sound is the
-    // old track's. Its bass back at 40 s: the new form keeps what it gained.
-    const out = run([fader(0, 0, 127), fader(9, 1, 0), fader(10, 1, 127), low(20, 0, 0), low(40, 0, 64)], 60);
+  it('hands over on the bass swap held a bar (set 2026-12-04)', () => {
+    // The new deck comes in bass-cut; at 20 s its bass goes in as the old deck's comes out.
+    const swap = 20;
+    const out = run([fader(0, 0, 127), low(1, 1, 0), fader(9, 1, 0), fader(10, 1, 127), low(swap, 1, 64), low(swap, 0, 0)], swap + 2 * BAR + 4);
+    expect(events(out)).toEqual(['blend-start', 'blend-taken']);
+    const taken = out.findIndex((r) => r.event === 'blend-taken');
+    expect(taken / FPS).toBeGreaterThan(swap + H.holdBars * BAR);
+    expect(taken / FPS).toBeLessThan(swap + H.holdBars * BAR + 2);
+  });
+
+  it('grows the new form as the old deck is taken out, and never shrinks it back (user, 2026-11-19)', () => {
+    // The old deck's mids and highs out at 15 s: half its sound left (bass weighs half) against the new deck's whole,
+    // so a third of the sound is the old track's. Back at 25 s, all before the cap: the new form keeps what it gained.
+    const out = run([fader(0, 0, 127), fader(9, 1, 0), fader(10, 1, 127), mid(15, 0, 0), high(15, 0, 0), mid(25, 0, 64), high(25, 0, 64)], 35);
     expect(events(out)).toEqual(['blend-start']);
     const rel = 1 / 1.5;
     const grown = H.minority + ((1 - H.minority) * (rel - 0.5)) / 0.5;
-    expect(at(out, 19).blend!.share).toBeCloseTo(H.minority, 2);
-    expect(at(out, 39).blend!.share).toBeCloseTo(grown, 2);
-    expect(at(out, 60).blend!.share).toBeCloseTo(grown, 2);
+    expect(at(out, 14).blend!.share).toBeCloseTo(H.minority, 2);
+    expect(at(out, 24).blend!.share).toBeCloseTo(grown, 2);
+    expect(at(out, 35).blend!.share).toBeCloseTo(grown, 2);
     for (let f = 1; f < out.length; f++) expect(out[f].blend?.share ?? 1).toBeGreaterThanOrEqual((out[f - 1].blend?.share ?? 0) - 1e-12);
+  });
+
+  it('starts no second blend at the handover from a chop of the new fader mid-blend (replay of 2026-12-04)', () => {
+    const start = 10 + H.holdBars * BAR;
+    const out = run([fader(0, 0, 127), fader(9, 1, 0), fader(10, 1, 127), fader(start + 5, 1, 0), fader(start + 5.4, 1, 127)], start + H.maxBlendBars * BAR + 10);
+    expect(events(out)).toEqual(['blend-start', 'blend-taken']);
+  });
+
+  it('starts no blend when the deck that took the wall has its fader dipped and raised, the old deck still up (replay of 2026-12-04)', () => {
+    const start = 10 + H.holdBars * BAR;
+    const after = start + H.maxBlendBars * BAR + 5;
+    const out = run([fader(0, 0, 127), fader(9, 1, 0), fader(10, 1, 127), fader(after, 1, 0), fader(after + 3, 1, 127)], after + 10);
+    expect(events(out)).toEqual(['blend-start', 'blend-taken']);
+    // The old deck brought back in after being pulled down is the next track, so that blends.
+    const next = run([fader(0, 0, 127), fader(9, 1, 0), fader(10, 1, 127), fader(after, 0, 0), fader(after + 30, 0, 127)], after + 40);
+    expect(events(next)).toEqual(['blend-start', 'blend-taken', 'blend-start']);
+    // The deck on the wall pulled out for longer than wallOutBars: the track brought back on it blends.
+    const out2 = run([fader(0, 0, 127), fader(9, 1, 0), fader(10, 1, 127), fader(after, 1, 0), fader(after + H.wallOutBars * BAR + 5, 1, 127)], after + H.wallOutBars * BAR + 15);
+    expect(events(out2)).toEqual(['blend-start', 'blend-taken', 'blend-start']);
   });
 
   it('hands the wall to the new track once the old fader is down', () => {

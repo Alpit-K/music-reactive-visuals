@@ -1,4 +1,5 @@
 import { CONFIG } from '../config';
+import { STRETCH_TURNS, stretch } from '../scenes/effects';
 import { SILENT, type Echo, type Features, type Scene, type Transition } from '../scenes/types';
 import { FlashLimiter } from './flashLimiter';
 import { FULLSCREEN_VERT, createTarget, deleteTarget, program, type Target } from './gl';
@@ -238,7 +239,8 @@ export class Compositor {
         this.release = null;
       }
     }
-    const picture = this.echo === 'off' ? this.cand : this.echoPass(this.echo, dt, 1 - (this.release ?? 0));
+    // Only in the echo's stretch: its wake grows and shrinks with it (2026-12-04: "constantly happening").
+    const picture = this.echo === 'off' ? this.cand : this.echoPass(this.echo, dt, (1 - (this.release ?? 0)) * stretch(f.beat, STRETCH_TURNS.echo));
 
     // Tile stats → limiter → damped output.
     gl.useProgram(this.tilesProg);

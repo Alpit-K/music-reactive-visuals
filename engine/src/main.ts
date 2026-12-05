@@ -45,7 +45,7 @@ async function start() {
   let running = true;
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false })!;
   let director: Director | null = null;
-  let input: DirectorInput = { time: 0, bar: 0, barLine: false, bpm: null, character: 'main', breakdown: false, idle: true, interlude: false, blendEvent: null };
+  let input: DirectorInput = { time: 0, bar: 0, barLine: false, bpm: null, character: 'main', breakdown: false, idle: true, interlude: false, blendEvent: null, arming: false };
   const scenes = new Map<string, Scene>();
 
   const onSceneError = (id: string, err: unknown) => {
@@ -155,7 +155,7 @@ async function start() {
     }
     $('note').textContent = showNoAudioNote(t, guard) ? 'No audio from BlackHole — is PC MASTER OUT on?' : '';
 
-    input = { time: t, bar: features.bar, barLine: features.barLine, bpm: features.bpm, character: features.character, breakdown: features.breakdown, idle: features.idle, interlude: features.interlude, blendEvent: features.blendEvent };
+    input = { time: t, bar: features.bar, barLine: features.barLine, bpm: features.bpm, character: features.character, breakdown: features.breakdown, idle: features.idle, interlude: features.interlude, blendEvent: features.blendEvent, arming: features.hands?.rising ?? false };
     const dec = director?.update(input);
     if (dec) apply(dec);
 

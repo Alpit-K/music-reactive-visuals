@@ -506,6 +506,19 @@ The 60 s window let one 30 s misread drop dark for 45 s. The engine's own replay
 - **4 of the 20 ended in a hand drop** (design §5 *Hands*), which the hands already read.
 - **Verdict: a build-up detector from the sound alone would miss most of this user's breakdowns.** Tension by time out (design §5 *Motion features*) and by hand stays the build.
 
+## 17. The set of 2026-12-04 (1 h 43, `logs/20261204-182452`)
+
+**It ran the 2026-11-19 build.** `engine/dist` dated from 19 Nov 19:36; only `launcher/build-app.sh` rebuilt it, so nothing from 2026-12-01–02 was on the wall — the removals (romanesco and pinecone showed 4 times each), the effect stretches, stripes, Turing and gravity. The scene choice, blends, transitions and echo were unchanged between the two builds, so the user's notes on those stand. The launcher now rebuilds a stale copy (design §7).
+
+The user's notes, against the log:
+
+- **"Echo being used too much, it's just constantly happening."** An echo on 70% of the set's time: each showing drew one with 60% odds.
+- **"Two songs at the same time — the visual in the back is appearing for way too long; neither takes centre place."** 28 blends taken, a median of 65 s from start to handover, 31 minutes in all (longest 159 s). The bass swap, read off the EQs, came 20–60 s before the handover in most.
+- **"Sometimes visuals changing too rapidly."** 78 changes on screen; 23 within 30 s of the one before. Causes: **five blends abandoned on their first frame** — the user raises the incoming fader with all three EQs at zero, so its sound left was 0 and a share of 0 read as abandoned (all five checked against `midi.jsonl`; those tracks then got no blend at all); three 64-bar rotations 1–2 s before a blend brought in yet another scene; a rotation 14 s after a drop that brought back a scene whose 64 bars were nearly up, and one 1.4 s after an abandoned blend restored its counts; two interludes of 10 and 16 s.
+- **"Sometimes not morphing, just directly appearing."** By design: 3 cuts, 5 through nothing, 2 hard cuts at an interlude's end; the one-frame blends possibly too (untested).
+
+Replayed with the fixes (`REPLAY_MIDI`): 35 blends, every one handed over in 18–43 s, two abandoned by the fader (5 s and 2 s), none on its first frame. The replay caught two more cases the cap exposed — a chop of the new fader mid-blend counted as a rise once the blend ended (89:40), and a dip of the deck just handed the wall started a blend of it over itself (77:13) — both fixed before merge.
+
 ## Starting configuration for V1
 
 From `spike/logs/capture-20261001074825.config.json` and the `analyse.py` defaults (design §5):

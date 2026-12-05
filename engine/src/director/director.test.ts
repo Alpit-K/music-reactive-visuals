@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Director, type DirectorInput, type DirectorScene } from './director';
 import { CONFIG } from '../config';
-import type { Pool } from '../scenes/types';
+import { MORPH_STYLES, type Pool } from '../scenes/types';
 
 const SCENES: { id: string; pools: Pool[] }[] = [
   { id: 'o1', pools: ['breakdown'] }, { id: 'o2', pools: ['breakdown'] }, { id: 'o3', pools: ['breakdown'] },
@@ -9,9 +9,10 @@ const SCENES: { id: string; pools: Pool[] }[] = [
   { id: 'p1', pools: ['peak'] }, { id: 'p2', pools: ['peak'] },
   { id: 'idle', pools: ['idle'] },
 ];
+const BAR_S = (4 * 60) / 128; // a bar at the inputs' 128 BPM
 const fam = (id: string | null) => SCENES.find((s) => s.id === id)?.pools[0];
 const input = (s: Partial<DirectorInput> = {}): DirectorInput => ({
-  time: 0, bar: 0, barLine: false, bpm: 128, character: 'main', breakdown: false, idle: false, interlude: false, blendEvent: null, ...s,
+  time: 0, bar: 0, barLine: false, bpm: 128, character: 'main', breakdown: false, idle: false, interlude: false, blendEvent: null, arming: false, ...s,
 });
 
 /** Up to the drop of a breakdown long enough to change scene: the flag from `from` s, the switch at bar `bar`. */
@@ -95,6 +96,16 @@ describe('Director', () => {
     expect(d.update(input({ time: 100, bar: 64, barLine: true }))!.event).toBe('rotate');
   });
 
+  it('gives a scene brought back by a drop minShowS before its due rotation (set 2026-12-04: it rotated 14 s after)', () => {
+    const d = new Director(SCENES, 1);
+    const before = d.update(input())!;
+    longBreakdown(d, 80, 50);
+    const back = d.update(input({ time: 130, bar: 56 }))!;
+    expect(back.sceneId).toBe(before.sceneId);
+    expect(d.update(input({ time: 130 + CONFIG.director.minShowS - 1, bar: 64, barLine: true }))).toBeNull();
+    expect(d.update(input({ time: 130 + CONFIG.director.minShowS, bar: 66, barLine: true }))!.event).toBe('rotate');
+  });
+
   it('picks afresh on a drop once the scene before a long breakdown has had its 64 bars', () => {
     const d = new Director(SCENES, 1);
     const before = d.update(input())!;
@@ -167,12 +178,11 @@ describe('Director', () => {
       const start = d.update(input())!;
       const dec = d.update(input({ time: CONFIG.director.minStayS, bar: 1, barLine: true, character: 'peak' }))!;
       expect(dec.sceneId).toBe('ps');
-      const swarmBeats = ({ morph: CONFIG.director.morphBeats, nothing: CONFIG.director.transition.nothingBeats, cut: 0 } as Record<string, number>)[dec.transition.kind];
-      expect(dec.crossfadeBeats).toBe(start.sceneId === 'g1' ? CONFIG.director.crossfadeBeats.character : swarmBeats);
+      expect(dec.crossfadeBeats).toBe(start.sceneId === 'g1' ? CONFIG.director.crossfadeBeats.character : CONFIG.director.morphBeats);
     }
   });
 
-  it('changes swarm to swarm by morph, through nothing or a cut, never the same way twice running', () => {
+  it('changes swarm to swarm only by morph, every style, never the same one twice running (set 2026-12-04)', () => {
     const scenes = ['s1', 's2', 's3'].map((id) => ({ id, pools: ['main'] as Pool[], swarm: true }));
     const d = new Director([...scenes, { id: 'idle', pools: ['idle'] as Pool[] }], 7);
     d.update(input());
@@ -185,11 +195,10 @@ describe('Director', () => {
       const way = JSON.stringify(dec.transition);
       expect(way).not.toBe(last);
       last = way;
-      seen.add(dec.transition.kind);
-      if (dec.transition.kind === 'cut') expect(dec.crossfadeS).toBe(0);
-      if (dec.transition.kind === 'nothing') expect(dec.crossfadeBeats).toBe(CONFIG.director.transition.nothingBeats);
+      expect(dec.transition.kind).toBe('morph');
+      seen.add(way);
     }
-    expect([...seen].sort()).toEqual(['cut', 'morph', 'nothing']);
+    expect(seen.size).toBe(MORPH_STYLES.length);
   });
 
   it('gives swarm showings an echo only when echo is on, and echo on or off leaves the scene picks as they were', () => {
@@ -262,7 +271,7 @@ describe('Director', () => {
     const d = new Director(SCENES, 1);
     const shown = [d.update(input())!.sceneId];
     for (let bar = 1; bar <= 64 * 3; bar++) {
-      const dec = d.update(input({ bar, barLine: true }));
+      const dec = d.update(input({ time: bar * BAR_S, bar, barLine: true }));
       if (dec) {
         expect(dec.event).toBe('rotate');
         expect(bar % 64).toBe(0);
@@ -278,7 +287,7 @@ describe('Director', () => {
     const pool = Array.from({ length: 10 }, (_, n) => ({ id: `main-${n}`, pools: ['main' as const] }));
     const d = new Director(pool, 1);
     const shown = [d.update(input())!.sceneId];
-    for (let bar = 64; shown.length < 40; bar += 64) shown.push(d.update(input({ bar, barLine: true }))!.sceneId);
+    for (let bar = 64; shown.length < 40; bar += 64) shown.push(d.update(input({ time: bar * BAR_S, bar, barLine: true }))!.sceneId);
     expect(new Set(shown.slice(0, 10)).size).toBe(10); // every scene before any repeat
     expect(shown.slice(10, 20)).not.toEqual(shown.slice(0, 10));
     for (let n = 0; n < shown.length; n++) expect(shown.slice(n + 1, n + 5)).not.toContain(shown[n]);
@@ -376,12 +385,15 @@ describe('Director in an ambient interlude', () => {
     expect(next.crossfadeS).toBe(CONFIG.director.interlude.crossfadeS);
   });
 
-  it('ends with a hard cut back to main when the music turns busy', () => {
+  it('ends with a morph back to main when the music turns busy, once it has shown its minimum (set 2026-12-04)', () => {
     const { d } = entered();
-    const dec = d.update(input({ time: 30 }))!;
+    const minS = CONFIG.director.interlude.minS;
+    expect(d.update(input({ time: 5 + minS - 1 }))).toBeNull();
+    const dec = d.update(input({ time: 5 + minS }))!;
     expect(dec.event).toBe('interlude-ends');
     expect(fam(dec.sceneId)).toBe('main');
-    expect(dec.crossfadeS).toBe(0);
+    expect(dec.crossfadeBeats).toBe(CONFIG.director.crossfadeBeats.drop);
+    expect(dec.crossfadeS).toBeGreaterThan(0);
   });
 
   it('never shows an interlude-only scene outside an interlude', () => {
@@ -560,6 +572,26 @@ describe('Director — blends (design §5 Hands)', () => {
     expect(back.colour).toBe('near');
     // Its 64 bars still count from when it first showed.
     expect(d.update(input({ time: 300, bar: CONFIG.director.rotateBars, barLine: true }))!.event).toBe('rotate');
+  });
+
+  it('waits minShowS after an abandoned blend before its due rotation, and minStayS before a character change (set 2026-12-04)', () => {
+    const d = new Director(SWARMS, 1);
+    d.update(input());
+    const R = CONFIG.director.rotateBars;
+    blendIn(d, 100, R + 1);
+    const back = d.update(input({ time: 110, bar: R + 6, blendEvent: 'blend-abandoned' }))!;
+    expect(back.event).toBe('blend-abandoned');
+    expect(d.update(input({ time: 110 + CONFIG.director.minShowS - 1, bar: R + 8, barLine: true }))).toBeNull();
+    expect(d.update(input({ time: 110 + CONFIG.director.minShowS - 1, bar: R + 9, barLine: true, character: 'peak' }))).toBeNull();
+    expect(d.update(input({ time: 110 + CONFIG.director.minShowS, bar: R + 10, barLine: true }))!.event).toBe('rotate');
+  });
+
+  it('holds a due rotation while a fader rises, so a blend starting within the bar is the only change (set 2026-12-04)', () => {
+    const d = new Director(SWARMS, 1);
+    d.update(input());
+    const R = CONFIG.director.rotateBars;
+    expect(d.update(input({ time: R * BAR_S, bar: R, barLine: true, arming: true }))).toBeNull();
+    expect(blendIn(d, R * BAR_S + 1, R).event).toBe('blend');
   });
 
   it('still goes to idle in silence during a blend, and forgets the blend', () => {

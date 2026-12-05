@@ -3,7 +3,7 @@ import { rng } from '../director/rng';
 import { program } from '../render/gl';
 import { nearestPalette, PALETTES, type PaletteName } from './palettes';
 import { COMMON, type SceneOpts, setUniforms, shaderSeed, uniformLocations } from './shaderScene';
-import { EFFECTS, type EffectId, effectOn, fx } from './effects';
+import { EFFECTS, type EffectId, effectOn, fx, STRETCH_TURNS } from './effects';
 import { BUILD_STYLES, LifeCycle, REST } from './lifeCycle';
 import { MORPH_STYLES, SILENT, type Features, type RenderSize, type Scene } from './types';
 
@@ -1268,14 +1268,14 @@ float total(Swarm S) { return S.backdrop + S.count + S.nsat * S.perSat; }
 float fxOn(Swarm S, int i) { return u_fx[i] * S.allow[i]; }
 // The same for the whole picture, after any morph: from the old swarm's to the new one's as the morph runs.
 float fxPicture(int i) { return u_fx[i] * (u_mix < 1.0 ? mix(u_from.allow[i], u_to.allow[i], u_mix) : u_to.allow[i]); }
-// 0..1: whether a stretch of tilt (turn 0), beat dip (1) or copies (2) is under way (2026-12-02, the user: not all the
-// time — constant tilt made them feel sick). Each eases in for onBars of every everyBars, a third of the cycle after the
-// one before, so they take turns. Counted on the session's bars, not per showing, so a scene change never cuts one off.
+// 0..1: whether a stretch of tilt, beat dip or copies is under way (2026-12-02, the user: not all the time — constant
+// tilt made them feel sick). effects.ts stretch() is the same curve, for the echo, which takes the fourth turn
+// (STRETCH_TURNS). Counted on the session's bars, not per showing, so a scene change never cuts one off.
 float stretch(float turn) {
-  float x = mod(u_beat / 4.0 - turn * ${CONFIG.groove.stretch.everyBars.toFixed(1)} / 3.0, ${CONFIG.groove.stretch.everyBars.toFixed(1)});
+  float x = mod(u_beat / 4.0 - turn * ${CONFIG.groove.stretch.everyBars.toFixed(1)} / ${CONFIG.groove.stretch.turns.toFixed(1)}, ${CONFIG.groove.stretch.everyBars.toFixed(1)});
   return smoothstep(0.0, ${CONFIG.groove.stretch.easeBars.toFixed(1)}, x) * (1.0 - smoothstep(${CONFIG.groove.stretch.onBars.toFixed(1)}, ${CONFIG.groove.stretch.onBars.toFixed(1)} + ${CONFIG.groove.stretch.easeBars.toFixed(1)}, x));
 }
-float beatDip(Swarm S, float beat) { return ${CONFIG.groove.dip.toFixed(4)} * fxOn(S, ${fx('dip')}) * stretch(1.0) * (0.5 + 0.5 * cos(2.0 * PI * beat)); }
+float beatDip(Swarm S, float beat) { return ${CONFIG.groove.dip.toFixed(4)} * fxOn(S, ${fx('dip')}) * stretch(${STRETCH_TURNS.dip.toFixed(1)}) * (0.5 + 0.5 * cos(2.0 * PI * beat)); }
 // Where a dot rests once its form has come apart (lifeCycle.ts REST), keyed on the dot's own index, not its role, so a
 // form that comes back as copies takes its dots from where they lie.
 vec3 dustAt(float id) {
@@ -1368,7 +1368,7 @@ Point swarm(Swarm S) {
   // the groove dips each on the beat, a copy of a troupe or grid a beat behind the one before.
   float f = o.fill, A = S.arrange, lag = 0.0, mirrorSide = 1.0; // mirrorSide: -1 the lead's side of a mirror, 1 the copy's
   // ar: how far the arrangement is out — only in its stretch, so the copies grow out of the lead and back into it.
-  float ar = (1.0 - f) * fxOn(S, ${fx('copies')}) * stretch(2.0);
+  float ar = (1.0 - f) * fxOn(S, ${fx('copies')}) * stretch(${STRETCH_TURNS.copies.toFixed(1)});
   if (S.copies > 0.5) {
     // Copies on a grid over the screen, each a beat behind the one before and turned its own way; one alone is larger.
     float N = S.copies, cols = N < 1.5 ? 1.0 : N < 2.5 ? 2.0 : N < 3.5 ? 3.0 : N < 4.5 ? 2.0 : 3.0, rows = ceil(N / cols);
@@ -1477,8 +1477,8 @@ void main() {
   // that fills the screen only rolls a little and dips by scale, grown slightly so no edge shows.
   float g = u_groove, f = o.fill, B = 2.0 * PI * u_beat;
   vec2 still = o.p.xy;                                    // the backdrop keeps its place
-  float roll = ${CONFIG.groove.roll.toFixed(4)} * fxPicture(${fx('tilt')}) * stretch(0.0) * sin(B / 4.0) * g * mix(1.0, ${CONFIG.groove.fillRoll.toFixed(4)}, f);
-  o.p.xy = rot2(roll) * o.p.xy * (1.0 + f * g * (${CONFIG.groove.fillGrow.toFixed(4)} + ${CONFIG.groove.dip.toFixed(4)} * fxPicture(${fx('dip')}) * stretch(1.0) * 0.3 * (0.5 + 0.5 * cos(B))));
+  float roll = ${CONFIG.groove.roll.toFixed(4)} * fxPicture(${fx('tilt')}) * stretch(${STRETCH_TURNS.tilt.toFixed(1)}) * sin(B / 4.0) * g * mix(1.0, ${CONFIG.groove.fillRoll.toFixed(4)}, f);
+  o.p.xy = rot2(roll) * o.p.xy * (1.0 + f * g * (${CONFIG.groove.fillGrow.toFixed(4)} + ${CONFIG.groove.dip.toFixed(4)} * fxPicture(${fx('dip')}) * stretch(${STRETCH_TURNS.dip.toFixed(1)}) * 0.3 * (0.5 + 0.5 * cos(B))));
   // A build tightens an object form and brightens any; the drop blows the picture out and lets it fall back.
   o.p.xy *= 1.0 - ${CONFIG.build.tighten.toFixed(4)} * u_tension * fxPicture(${fx('build')}) * (1.0 - f);
   o.alpha *= 1.0 + ${CONFIG.build.brighten.toFixed(4)} * u_tension * fxPicture(${fx('build')}) * (1.0 - o.bg);

@@ -73,6 +73,13 @@ export const CONFIG = {
     // The handover: the old deck's sound left under goneAt for holdBars. A fader must also stay up holdBars to start a
     // blend, and down holdBars to abandon one — six chops in 3 s changed the scene three times (2026-11-19).
     goneAt: 0.2, holdBars: 1,
+    // The other handovers (2026-12-04, first guesses): the bass swapped — the new deck's low knob at or over bassIn,
+    // the old one's at or under bassOut (0..1, centre 0.5) — for holdBars; or maxBlendBars after the new deck was first
+    // heard. The set of 2026-12-04 held two forms for a median 65 s, 31 min in all: "neither visual taking centre place".
+    bassIn: 0.375, bassOut: 0.125, maxBlendBars: 16,
+    // The deck a blend left on the wall starts no blend of its own unless its fader stayed down this long: a dip of the
+    // new deck after its handover is a chop, a long one a track pulled out (2026-12-04 replay: 2 s against 37 s).
+    wallOutBars: 4,
     cutAt: 0.25,           // low EQ under this (0..1, centre 0.5) is a cut
     hpfAt: 0.15,           // filter past this toward high-pass (0..1 of the clockwise half) is a cut
     colourAt: 0.1,         // filter off centre by this much colours the sound (either side)
@@ -99,8 +106,10 @@ export const CONFIG = {
   },
   // How the swarms dance with those (particleScene.ts, 2026-11-12), in shape units — the screen is about ±2.0 × ±1.13.
   // The dip lands on each beat; roll swings over a bar. The dance path round the screen went 2026-12-02 (the user).
-  // stretch: tilt, dip and copies each only onBars of every everyBars, taking turns (2026-12-02, the user: not all the time).
-  groove: { dip: 0.05, roll: 0.15, fillRoll: 0.25, fillGrow: 0.04, stretch: { everyBars: 32, onBars: 8, easeBars: 2 } },
+  // stretch: tilt, dip, copies and the echo each only onBars of every everyBars, taking turns (2026-12-02, the user: not
+  // all the time). The echo joined 2026-12-04 ("constantly happening": on 70% of that set), and the cycle grew from 32
+  // bars for three to 40 for four, so each keeps 2 bars clear between its stretch's end and the next's start.
+  groove: { dip: 0.05, roll: 0.15, fillRoll: 0.25, fillGrow: 0.04, stretch: { everyBars: 40, onBars: 8, easeBars: 2, turns: 4 } },
   build: { tighten: 0.25, brighten: 0.5 },
   // The drop: out in 0.1 s, back over 1.5 s. scale was 2.2 until 2026-11-16 — measured headless, that threw most of the
   // form off the screen, so the picture stayed thin and dim for ~0.5 s after the drop kick and the drop read as late. Now
@@ -143,7 +152,8 @@ export const CONFIG = {
   // halfLifeS: how long it takes to fade by half. floor: taken off each frame, because stored in 8 bits a faint echo
   // dimmed by a few percent rounds back to itself and never clears. First guesses, not yet judged on the curation
   // page. live: on the wall since 2026-11-13 — the user liked it on the curation page and switched it on before the
-  // 12–13 Nov changes had a live set, so that set judges both.
+  // 12–13 Nov changes had a live set, so that set judges both. A showing's echo draws only in its stretch
+  // (groove.stretch, effects.ts STRETCH_TURNS) since 2026-12-04.
   echo: {
     live: true,
     weights: { off: 0.4, trail: 0.2, out: 0.2, in: 0.2 },
@@ -159,19 +169,21 @@ export const CONFIG = {
     // through a pool in the same order (2026-11-15: main's 15 scenes went round twice alike).
     pickFromOldest: 0.5,
     minStayS: 60, // a character change waits this long after the last change, so a drop is not demoted at once
+    minShowS: 30, // a rotation waits this long after any change on screen (2026-12-04, a first guess)
     // A breakdown changes scene only once its flag has held this long (2026-11-12: none of 71 in five sets did); the
     // drop then morphs back. A shorter one keeps the scene, which bursts on the drop (analysis/motion.ts).
     longBreakdownS: 30,
     afterDropBars: 8, // no rotation this soon after a drop
     crossfadeBeats: { character: 4, breakdown: 8, drop: 4 },
-    // A rotation or character change between two swarms picks one of these, never the one it picked last (2026-11-13:
-    // "I don't want this repetitive pattern"). Morph is split evenly over MORPH_STYLES. Through nothing takes longer:
-    // ~2 bars out, a breath of nothing, ~4 bars in.
-    transition: { weights: { morph: 0.6, nothing: 0.3, cut: 0.1 }, nothingBeats: 24 },
+    // The wall only morphs, in a style never the one before (director.ts transition). Through nothing — ~2 bars out, a
+    // breath of nothing, ~4 bars in — and the cut are the curation page's (`t`) since the set of 2026-12-04.
+    transition: { nothingBeats: 24 },
     morphBeats: 8, // a change between two swarms flows the points over at least this long (user's pick on the curation page, 2026-11-12; was 16)
     rotateBeats: { breakdown: 8, main: 4, dark: 4, peak: 8, idle: 8 },
     immediateCrossfadeS: 4,
-    interlude: { rotateS: 120, crossfadeS: 15, afterDropS: 30 }, // slow on purpose: the user asked for slower than 60 s (2026-10-03)
+    // Slow on purpose: the user asked for slower than 60 s (2026-10-03). minS: an interlude shows at least this long
+    // (2026-12-04, a first guess: two lasted 10 and 16 s and cut back).
+    interlude: { rotateS: 120, crossfadeS: 15, afterDropS: 30, minS: 45 },
   },
   frame: { badMs: 20, badRunS: 10, scales: [1, 0.83, 0.67] },
   stream: { silentS: 10, reopenS: 5, retryS: 2, noAudioNoteS: 60 },

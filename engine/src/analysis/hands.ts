@@ -11,6 +11,7 @@ export interface HandsReading {
   tension: number;                              // 0..1, a build by hand
   drop: number | null;                          // burst share on the frame of a hand drop
   coloured: boolean;                            // filter off centre or low cut on an up deck, or two decks up
+  rising: boolean;                              // a fader rose within holdBars: a blend may be about to start
 }
 
 const clamp = (x: number) => Math.min(1, Math.max(0, x));
@@ -46,10 +47,15 @@ export class Hands {
   private risenAt: (number | null)[] = [null, null]; // when each fader rose from down, while it stays up
   private bottomAt = [-Infinity, -Infinity]; // the last time each fader was known to be at the bottom
   private soundSince: number | null = null;  // when the sound last came up from idle
-  // During a blend: since when the new fader is down and the old deck nearly silent; handing once that held holdBars.
-  // `reach`: the furthest the new form has got — it only grows (user, 2026-11-19: the new track is the one that stays).
-  private blend: { from: 0 | 1; share: number; reach: number; downSince: number | null; goneSince: number | null; handing: boolean } | null = null;
+  // During a blend: since when the new fader is down, the old deck nearly silent, the bass swapped and the new deck
+  // first heard; handing once one of those held long enough. `reach`: the furthest the new form has got — it only grows
+  // (user, 2026-11-19: the new track is the one that stays).
+  private blend: { from: 0 | 1; share: number; reach: number; downSince: number | null; goneSince: number | null; swapSince: number | null; heardAt: number | null; handing: boolean } | null = null;
   private pending: BlendEvent | null = null; // a blend ended by reset(), reported on the next update
+  // The deck the last blend left on the wall: its own fader dipped and raised is no blend — unless it stayed down
+  // wallOutBars, a track pulled out (2026-12-04, 69:15: down 37 s, then the next track came in on that deck).
+  private onWall: 0 | 1 | null = null;
+  private onWallDownSince: number | null = null;
   private cut: { deck: number; start: number; deepest: number; deepAt: number } | null = null;
   private lastT: number | null = null;
 
@@ -88,6 +94,7 @@ export class Hands {
     this.risenAt = [null, null];
     this.bottomAt = [-Infinity, -Infinity];
     this.blend = null;
+    this.onWall = null;
     this.cut = null;
   }
 
@@ -119,15 +126,20 @@ export class Hands {
     // (review, 2026-11-19). Held a bar, so a tease or a chop starts nothing.
     decks.forEach((_, d) => (this.risenAt[d] = !up[d] ? null : this.wasDown[d] ? t : this.risenAt[d]));
     const hold = H.holdBars * bar;
+    if (this.onWall !== null) {
+      this.onWallDownSince = up[this.onWall] ? null : (this.onWallDownSince ?? t);
+      if (t - (this.onWallDownSince ?? t) >= H.wallOutBars * bar) this.onWall = null;
+    }
     if (!this.blend) {
       for (const d of [0, 1] as const) {
+        if (d === this.onWall) continue; // replay of 2026-12-04, 77:13: the new deck's fader dipped after its handover
         const o = (1 - d) as 0 | 1;
         const otherPlaying = up[o] || (!known[o] && this.soundSince !== null && this.soundSince <= this.bottomAt[d] - bar);
         // A rise counts only while the other deck plays throughout: a deck opened alone stays unarmed (2026-11-19
         // replay: deck 1 opened at 0:27 read as blending in over deck 2 when deck 2 rose three minutes later).
         if (!otherPlaying) this.risenAt[d] = null;
         if (this.risenAt[d] !== null && t - this.risenAt[d]! >= hold) {
-          this.blend = { from: o, share: 0, reach: 0, downSince: null, goneSince: null, handing: false };
+          this.blend = { from: o, share: 0, reach: 0, downSince: null, goneSince: null, swapSince: null, heardAt: null, handing: false };
           this.risenAt = [null, null]; // a blend handed over with the old fader still up must not start another
           event = 'blend-start';
           break;
@@ -147,8 +159,15 @@ export class Hands {
       const [lf, lt] = [left(b.from), left(to)];
       b.downSince = up[to] ? null : (b.downSince ?? t);
       b.goneSince = lf < H.goneAt ? (b.goneSince ?? t) : null;
+      // The bass swap: the new deck's bass in, the old one's out (the user's handover, set 2026-12-04).
+      const lowOf = (d: number) => decks[d].low ?? 0.5;
+      b.swapSince = up[to] && lowOf(to) >= H.bassIn && lowOf(b.from) <= H.bassOut ? (b.swapSince ?? t) : null;
+      if (lt > 0) b.heardAt ??= t;
       const out = b.downSince !== null && t - b.downSince >= hold;
-      if (!out && b.goneSince !== null && t - b.goneSince >= hold) b.handing = true;
+      // The handover: the old deck nearly silent or the bass swapped, each for holdBars — or maxBlendBars after the new
+      // deck was first heard, whatever the knobs say (set 2026-12-04: blends held two forms for a median 65 s).
+      const held = (since: number | null, s: number) => since !== null && t - since >= s;
+      if (!out && (held(b.goneSince, hold) || held(b.swapSince, hold) || held(b.heardAt, H.maxBlendBars * bar))) b.handing = true;
       // Before the handover the new form grows with its share of the sound: a minority at an even blend, the rest as the
       // old deck is taken out. It never shrinks back — only the new fader down for holdBars abandons the blend.
       if (lf + lt > 0) {
@@ -160,8 +179,15 @@ export class Hands {
       b.share += (target - b.share) * (1 - Math.exp(-dt / (H.blendEaseBeats * beat)));
       if (target === 1 && this.blend.share > 1 - H.settle) {
         this.blend = null;
+        // A fader dipped and raised mid-blend is no new blend: with the old deck still up, the cap's handover started a
+        // second one at once (replay of 2026-12-04, 89:40).
+        this.risenAt = [null, null];
+        this.onWall = to as 0 | 1;
         event = 'blend-taken';
-      } else if (target === 0 && this.blend.share < H.settle) {
+      } else if (out && this.blend.share < H.settle) {
+        this.onWall = b.from;
+        // Only the new fader down abandons: a fader raised with its EQs killed has no sound yet, so a share of 0 that
+        // read as abandoned ended five blends on their first frame (set 2026-12-04).
         this.blend = null;
         event = 'blend-abandoned';
       }
@@ -201,6 +227,6 @@ export class Hands {
     }
 
     const coloured = swap || decks.some((k, d) => up[d] && ((k.filter !== null && Math.abs(k.filter) > H.colourAt) || (k.low !== null && k.low < H.cutAt)));
-    return { decks, blend: this.blend && { from: this.blend.from, share: this.blend.share }, event, tension, drop, coloured };
+    return { decks, blend: this.blend && { from: this.blend.from, share: this.blend.share }, event, tension, drop, coloured, rising };
   }
 }

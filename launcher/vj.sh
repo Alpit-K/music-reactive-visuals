@@ -13,9 +13,18 @@ STALE_S=30   # a drawing page logs every 5 s; this long without a log means a cr
 dialog() { osascript -e "display dialog \"$1\" with title \"dj-vj\" buttons {\"OK\"} default button 1" >/dev/null; }
 log() { print -r -- "$(date +%T) $*"; }
 
-# 1. Pre-flight (read-only).
+# 1. Pre-flight: checks only, but for rebuilding a stale engine copy.
 [[ -x $AUDIO ]] || { dialog "Launcher not built. Run launcher/build-app.sh."; exit 1; }
-[[ -f $REPO/engine/dist/index.html ]] || { dialog "Engine not built. Run launcher/build-app.sh."; exit 1; }
+# The page runs a built copy (engine/dist): rebuilt here when any of its code is newer, or it is missing. The set of
+# 2026-12-04 ran a copy built 15 days earlier, without a fortnight's changes, as only build-app.sh rebuilt it.
+ENGINE=$REPO/engine
+if [[ ! -f $ENGINE/dist/index.html || -n $(find $ENGINE/src $ENGINE/index.html $ENGINE/curate.html $ENGINE/package.json $ENGINE/package-lock.json $ENGINE/vite.config.ts $ENGINE/tsconfig.json -newer $ENGINE/dist/index.html -print -quit) ]]; then
+  log "engine copy older than its code: rebuilding"
+  if ! (cd $ENGINE && { [[ node_modules/.package-lock.json -nt package-lock.json ]] || npm ci; } && npm run build); then
+    [[ -f $ENGINE/dist/index.html ]] || { dialog "The engine did not build and there is no earlier copy. See logs/launcher.log."; exit 1; }
+    dialog "The engine did not build: this set runs the last copy. See logs/launcher.log."
+  fi
+fi
 rate=$($AUDIO rate "BlackHole 2ch") || { dialog "BlackHole 2ch is not installed or not visible."; exit 1; }
 [[ $rate == 44100 ]] || { dialog "BlackHole 2ch is at $rate Hz. Set it to 44100 Hz in Audio MIDI Setup — a mismatch makes master play fast."; exit 1; }
 screens=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.screens.count')
