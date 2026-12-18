@@ -2,6 +2,8 @@
 
 Automatic, music-reactive visuals for home DJ sessions. rekordbox plays through a Pioneer DDJ-FLX4. A copy of the master mix reaches a browser engine through BlackHole, and the engine drives fullscreen visuals on a 1080p projector. Nobody touches it during the set.
 
+https://github.com/user-attachments/assets/97f99575-a5e2-43c3-89eb-6475069abd36
+
 <img src=".github/images/scenes.jpg" alt="Twelve stills from the wall, four by three: a dot liquid, a plasma tunnel, a black hole with its glowing disc and jets, and a golden-angle sunflower of dots; a Chladni plate, solid yellow and black stroke waves, a contour map and interference ripples; Turing-pattern cells dividing, a white grid sheet dented by gravity, a swarm of jellyfish and a dome of squiggly cells">
 
 *Twelve scenes, rendered straight from the scene code on a simulated kick: peak (top row), main and dark (middle), breakdowns and interludes (bottom). All but two are particle swarms; the yellow stroke waves and the dividing Turing cells are drawn solid.*
